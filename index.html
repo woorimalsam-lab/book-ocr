@@ -262,6 +262,10 @@
               <button type="button" class="btn btn-soft btn-xs" id="splitSpreadBtn" disabled title="현재 사진을 왼쪽·오른쪽 두 페이지로 자동 분할">
                 펼친 책 좌우 분할
               </button>
+              <label class="chip-check" title="심하게 휘어진 책 페이지를 AI로 평평하게 편 뒤 인식합니다 (최초 1회 31MB 추가 다운로드)">
+                <input type="checkbox" id="optUnwarpPage" />
+                <span>굴곡 펴기</span>
+              </label>
             </div>
           </div>
 
@@ -376,8 +380,8 @@
           </div>
           <div class="accuracy-banner-actions">
             <button type="button" class="btn btn-secondary btn-xs" id="hintCropBtn">영역 자르기</button>
-            <button type="button" class="btn btn-secondary btn-xs" id="hintRetryContrastBtn">고대비 재추출</button>
-            <button type="button" class="btn btn-primary btn-xs" id="hintSwitchGeminiBtn">AI 고정밀 전환</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="hintRetryContrastBtn">선명화 재추출</button>
+            <button type="button" class="btn btn-primary btn-xs" id="hintSwitchGeminiBtn">Gemini 전환</button>
           </div>
         </div>
 

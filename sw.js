@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bookscan-ocr-v7';
+const CACHE_NAME = 'bookscan-ocr-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -42,8 +42,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Always check network freshly for app files so phones get updates on first reload
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-cache' })
       .then((response) => {
         if (response && response.status === 200) {
           const copy = response.clone();

@@ -17,7 +17,7 @@ const TESSDATA_BEST_URL = 'https://tessdata.projectnaptha.com/4.0.0_best';
 
 let paddleModulePromise = null;
 let cachedPaddleService = null;
-let cachedPaddleLang = null;
+let cachedPaddleKey = null;
 
 let tesseractScriptPromise = null;
 let cachedWorker = null;
@@ -91,6 +91,9 @@ export function reconstructTextFromPaddleLines(lines, fallbackText = '') {
     return (fallbackText || '').trim();
   }
 
+  // Ensure reading order top-to-bottom even on slightly skewed pages
+  parsedLines.sort((a, b) => a.y0 - b.y0);
+
   const lineHeights = parsedLines.map((l) => l.height);
   const typicalH = median(lineHeights) || 24;
 
@@ -121,9 +124,10 @@ export function reconstructTextFromPaddleLines(lines, fallbackText = '') {
  */
 export async function runFreeOcr(processed, options = {}, onProgress) {
   const lang = options.lang || 'kor';
+  const unwarp = Boolean(options.unwarp);
 
   try {
-    return await runPaddleOcr(processed.canvas, lang, onProgress);
+    return await runPaddleOcr(processed.canvas, { lang, unwarp }, onProgress);
   } catch (paddleErr) {
     console.warn('[BookScan] PaddleOCR 초기화 실패, Tesseract 백업 엔진으로 전환합니다:', paddleErr);
     if (onProgress) {
@@ -136,12 +140,16 @@ export async function runFreeOcr(processed, options = {}, onProgress) {
   }
 }
 
-export async function runPaddleOcr(canvas, lang = 'kor', onProgress) {
+export async function runPaddleOcr(canvas, options = {}, onProgress) {
+  const lang = typeof options === 'string' ? options : options.lang || 'kor';
+  const unwarp = typeof options === 'object' ? Boolean(options.unwarp) : false;
+
   if (onProgress) onProgress({ percent: 8, label: '딥러닝 OCR 엔진(PP-OCRv5) 불러오는 중...' });
 
   const mod = await loadPaddleModule();
+  const serviceKey = `${lang}|${unwarp ? 'unwarp' : 'flat'}`;
 
-  if (!cachedPaddleService || cachedPaddleLang !== lang) {
+  if (!cachedPaddleService || cachedPaddleKey !== serviceKey) {
     if (cachedPaddleService) {
       try {
         await cachedPaddleService.destroy();
@@ -152,24 +160,41 @@ export async function runPaddleOcr(canvas, lang = 'kor', onProgress) {
     }
 
     if (onProgress) {
-      onProgress({ percent: 26, label: '한국어 AI 인식 모델 다운로드 중 (최초 1회)...' });
+      onProgress({
+        percent: 26,
+        label: unwarp
+          ? '한국어 AI + 굴곡 보정 모델 다운로드 중 (최초 1회)...'
+          : '한국어 AI 인식 모델 다운로드 중 (최초 1회)...',
+      });
     }
 
     const model = getPaddleModelForLang(mod, lang);
     const service = new mod.PaddleOcrService({
       model,
+      detection: {
+        maxSideLength: 'auto',
+      },
       recognition: {
+        maxCropSourceSideLength: 2400,
         mainThreadYieldMs: 12,
       },
+      ...(unwarp ? { unwarping: { enabled: true } } : {}),
     });
     await service.initialize();
     cachedPaddleService = service;
-    cachedPaddleLang = lang;
+    cachedPaddleKey = serviceKey;
   }
 
-  if (onProgress) onProgress({ percent: 62, label: '책 사진에서 글자 영역 분석·인식 중...' });
+  if (onProgress) {
+    onProgress({
+      percent: 62,
+      label: unwarp
+        ? '책 페이지 굴곡 펴기 및 글자 인식 중...'
+        : '책 사진에서 글자 영역 분석·인식 중...',
+    });
+  }
 
-  const result = await cachedPaddleService.recognize(canvas);
+  const result = await cachedPaddleService.recognize(canvas, unwarp ? { unwarp: true } : undefined);
 
   if (onProgress) onProgress({ percent: 96, label: '문단 정리 중...' });
 

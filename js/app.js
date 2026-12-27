@@ -48,6 +48,8 @@ const state = {
   },
   fontSize: Number(localStorage.getItem(STORAGE_KEYS.fontSize)) || 15,
   serifMode: localStorage.getItem(STORAGE_KEYS.serif) === 'true',
+  unwarpPage: false,
+  combinedOverrideText: null,
   undoStack: [],
   isSpeaking: false,
   isProcessing: false,
@@ -114,6 +116,7 @@ const els = {
   cropLeftBtn: document.getElementById('cropLeftBtn'),
   cropRightBtn: document.getElementById('cropRightBtn'),
   splitSpreadBtn: document.getElementById('splitSpreadBtn'),
+  optUnwarpPage: document.getElementById('optUnwarpPage'),
   filterButtons: Array.from(document.querySelectorAll('[data-filter]')),
   brightnessSlider: document.getElementById('brightnessSlider'),
   brightnessValue: document.getElementById('brightnessValue'),
@@ -570,6 +573,13 @@ function handleReplaceAll() {
   if (state.viewMode === 'single' && !state.showRawText) {
     const page = getActivePage();
     if (page) page.text = updated;
+  } else if (state.viewMode === 'combined') {
+    for (const p of state.pages) {
+      if (p.text) p.text = p.text.split(needle).join(replacement);
+    }
+    if (state.combinedOverrideText !== null) {
+      state.combinedOverrideText = updated;
+    }
   }
   els.resultTextarea.value = updated;
   updateStats(updated);
@@ -614,7 +624,7 @@ function toggleSpeakText() {
 
 /* ---------------- Page Management ---------------- */
 
-async function addImageFiles(fileList) {
+async function addImageFiles(fileList, { fromSingleCamera = false } = {}) {
   const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
   if (files.length === 0) {
     showToast('이미지 파일(JPG, PNG, WebP 등)만 올릴 수 있습니다.', 'error');
@@ -622,6 +632,7 @@ async function addImageFiles(fileList) {
   }
 
   let added = 0;
+  let firstAddedId = null;
   for (const file of files) {
     try {
       const objectUrl = URL.createObjectURL(file);
@@ -643,6 +654,7 @@ async function addImageFiles(fileList) {
         errorMessage: '',
       };
       state.pages.push(page);
+      if (!firstAddedId) firstAddedId = page.id;
       if (!state.activePageId) {
         state.activePageId = page.id;
       }
@@ -653,11 +665,18 @@ async function addImageFiles(fileList) {
   }
 
   if (added > 0) {
-    if (!state.activePageId && state.pages.length > 0) {
+    if (fromSingleCamera && firstAddedId) {
+      state.activePageId = firstAddedId;
+      state.viewMode = 'single';
+    } else if (!state.activePageId && state.pages.length > 0) {
       state.activePageId = state.pages[0].id;
     }
+    state.combinedOverrideText = null;
     renderAll();
     showToast(`${added}장의 책 사진을 추가했습니다.`, 'success');
+    if (fromSingleCamera && isMobileViewport()) {
+      setMobileTab('editor');
+    }
   }
 }
 
@@ -679,6 +698,7 @@ async function loadSamplePages() {
 
 function selectPage(pageId) {
   state.activePageId = pageId;
+  state.viewMode = 'single';
   state.showRawText = false;
   stopSpeaking();
   renderAll();
@@ -722,6 +742,7 @@ function clearAllPages() {
   state.pages = [];
   state.activePageId = null;
   state.showRawText = false;
+  state.combinedOverrideText = null;
   state.undoStack = [];
   els.undoTextBtn.disabled = true;
   renderAll();
@@ -788,7 +809,7 @@ async function extractPage(page, batchContext = null) {
   try {
     const isGemini = state.engine === 'gemini';
     const processed = renderProcessedForOcr(page, {
-      maxDimension: isGemini ? 2000 : 1800,
+      maxDimension: isGemini ? 2000 : 2400,
       format: isGemini ? 'image/jpeg' : 'none',
       addQuietPadding: !isGemini,
     });
@@ -821,7 +842,7 @@ async function extractPage(page, batchContext = null) {
     } else {
       result = await runFreeOcr(
         processed,
-        { lang: state.ocrLang },
+        { lang: state.ocrLang, unwarp: state.unwarpPage },
         onProgress
       );
       page.rawText = result.text;
@@ -831,6 +852,7 @@ async function extractPage(page, batchContext = null) {
     page.confidence = result.confidence;
     page.ocrEngine = result.engine;
     page.status = 'done';
+    state.combinedOverrideText = null;
     return true;
   } catch (err) {
     page.status = 'error';
@@ -933,12 +955,10 @@ async function handleAiProofread() {
         page.text = polished;
         state.showRawText = false;
       }
+    } else {
+      state.combinedOverrideText = polished;
     }
     renderResult();
-    if (state.viewMode === 'combined') {
-      els.resultTextarea.value = polished;
-      updateStats(polished);
-    }
     showToast('AI 오타 교정과 문단 정리가 완료되었습니다.', 'success');
   } catch (err) {
     showToast(err?.message || 'AI 교정에 실패했습니다.', 'error');
@@ -999,6 +1019,12 @@ function renderQueue() {
     card.className = `page-card${page.id === state.activePageId ? ' active' : ''}`;
     card.dataset.id = page.id;
 
+    const engineTag = {
+      paddle: 'PP-OCRv5',
+      tesseract: 'Tesseract 백업',
+      gemini: 'Gemini',
+    }[page.ocrEngine] || '';
+
     const statusLabel = {
       idle: '대기',
       processing: '추출 중...',
@@ -1014,7 +1040,7 @@ function renderQueue() {
       <div class="page-info">
         <div class="page-name" title="${escapeHtml(page.name)}">${escapeHtml(page.name)}</div>
         <div class="page-meta-row">
-          <span class="status-pill ${page.status}">${statusLabel}</span>
+          <span class="status-pill ${page.status}" title="${escapeHtml(engineTag)}">${statusLabel}</span>
           <div class="page-card-actions">
             <button type="button" class="mini-icon-btn" data-action="up" title="위로 이동" ${index === 0 ? 'disabled' : ''}>↑</button>
             <button type="button" class="mini-icon-btn" data-action="down" title="아래로 이동" ${index === state.pages.length - 1 ? 'disabled' : ''}>↓</button>
@@ -1076,6 +1102,9 @@ function renderEditor() {
 
 function getDisplayedText() {
   if (state.viewMode === 'combined') {
+    if (state.combinedOverrideText !== null) {
+      return state.combinedOverrideText;
+    }
     return buildCombinedDocument(state.pages, {
       separator: els.separatorSelect.value,
       bookTitle: els.bookTitleInput.value,
@@ -1137,8 +1166,10 @@ function renderResult() {
 
   els.accuracyHintBanner.classList.toggle('hidden', !showHint);
   if (showHint) {
+    const isOriginal = page.filter === 'original';
+    els.hintRetryContrastBtn.textContent = isOriginal ? '선명화 재추출' : '원본 재추출';
     els.accuracyHintText.textContent =
-      `인식 신뢰도 ${page.confidence}% — 책 여백을 잘라내거나 ‘선명화’ 필터로 다시 추출하면 정확도가 올라갑니다.`;
+      `인식 신뢰도 ${page.confidence}% — 책 여백을 잘라내거나 ‘${isOriginal ? '선명화' : '원본'}’ 필터로 다시 추출하면 정확도가 올라갑니다.`;
   }
 }
 
@@ -1337,7 +1368,7 @@ function bindEvents() {
 
   els.mobileCameraInput.addEventListener('change', (e) => {
     if (e.target.files?.length) {
-      addImageFiles(e.target.files);
+      addImageFiles(e.target.files, { fromSingleCamera: e.target.files.length === 1 });
       e.target.value = '';
     }
   });
@@ -1450,6 +1481,13 @@ function bindEvents() {
 
   els.splitSpreadBtn.addEventListener('click', splitCurrentSpread);
 
+  els.optUnwarpPage.addEventListener('change', () => {
+    state.unwarpPage = els.optUnwarpPage.checked;
+    if (state.unwarpPage) {
+      showToast('굴곡 펴기(UVDoc)가 켜졌습니다. 휘어진 책 페이지를 편 뒤 인식합니다.');
+    }
+  });
+
   for (const btn of els.filterButtons) {
     btn.addEventListener('click', () => {
       const page = getActivePage();
@@ -1485,7 +1523,7 @@ function bindEvents() {
   els.hintRetryContrastBtn.addEventListener('click', async () => {
     const page = getActivePage();
     if (!page || state.isProcessing) return;
-    page.filter = page.filter === 'high-contrast' ? 'enhance' : 'high-contrast';
+    page.filter = page.filter === 'original' ? 'enhance' : 'original';
     editor.invalidateBase();
     renderEditor();
     await handleExtractCurrent();
@@ -1579,11 +1617,16 @@ function bindEvents() {
   });
 
   els.separatorSelect.addEventListener('change', () => {
-    if (state.viewMode === 'combined') renderResult();
+    if (state.viewMode === 'combined') {
+      state.combinedOverrideText = null;
+      renderResult();
+    }
   });
 
   els.bookTitleInput.addEventListener('input', () => {
-    if (state.viewMode === 'combined') renderResult();
+    if (state.viewMode === 'combined' && state.combinedOverrideText === null) {
+      renderResult();
+    }
   });
 
   els.resultTextarea.addEventListener('input', () => {
@@ -1591,6 +1634,8 @@ function bindEvents() {
     if (state.viewMode === 'single' && !state.showRawText) {
       const page = getActivePage();
       if (page) page.text = val;
+    } else if (state.viewMode === 'combined') {
+      state.combinedOverrideText = val;
     }
     updateStats(val);
   });
@@ -1644,7 +1689,7 @@ function bindEvents() {
 
   els.downloadMdBtn.addEventListener('click', () => {
     let content;
-    if (state.viewMode === 'combined') {
+    if (state.viewMode === 'combined' && state.combinedOverrideText === null) {
       content = buildCombinedDocument(state.pages, {
         separator: els.separatorSelect.value,
         bookTitle: els.bookTitleInput.value,
@@ -1652,16 +1697,35 @@ function bindEvents() {
       });
     } else {
       const page = getActivePage();
-      const title = els.bookTitleInput.value.trim() || page?.name || '책 텍스트 추출';
-      content = `# ${title}\n\n${els.resultTextarea.value.trim()}\n`;
+      const title = els.bookTitleInput.value.trim() || (state.viewMode === 'combined' ? '책 텍스트 추출 기록' : page?.name || '책 텍스트 추출');
+      const rawBody = els.resultTextarea.value.trim();
+      content = rawBody.startsWith('# ') ? `${rawBody}\n` : `# ${title}\n\n${rawBody}\n`;
     }
     if (!content.trim()) return;
     downloadTextFile(content, makeExportFilename('md'), 'text/markdown;charset=utf-8');
     showToast('.md (Markdown) 파일로 저장했습니다.', 'success');
   });
 
-  // Escape closes open modals
+  // Keyboard shortcuts & responsive resize
+  window.addEventListener('resize', () => {
+    applyTypography();
+    editor.render();
+  });
+
   window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && getActivePage() && !state.isProcessing) {
+      e.preventDefault();
+      handleExtractCurrent();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && document.activeElement === els.resultTextarea) {
+      e.preventDefault();
+      els.findReplaceBar.classList.remove('hidden');
+      els.toggleFindBtn.classList.add('active-toggle');
+      updateFindCount();
+      els.findInput.focus();
+      return;
+    }
     if (e.key === 'Escape') {
       if (!els.settingsModal.classList.contains('hidden')) closeSettingsModal();
       if (!els.cameraModal.classList.contains('hidden')) closeCameraModal();
@@ -1681,6 +1745,7 @@ function applyCleanupToRaw() {
       renderResult();
     }
   } else {
+    state.combinedOverrideText = null;
     for (const page of state.pages) {
       if (page.rawText.trim()) {
         page.text = cleanBookText(page.rawText, state.cleanupOptions);
