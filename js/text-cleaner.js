@@ -240,10 +240,13 @@ export function computeTextStats(text) {
 }
 
 /**
- * Trigger browser file download for .txt or .md exports.
+ * Trigger browser file download for .txt, .md, or .json exports.
+ * Prepends UTF-8 BOM only for text/markdown (Windows Notepad compatibility), never for JSON.
  */
 export function downloadTextFile(content, filename, mimeType = 'text/plain;charset=utf-8') {
-  const blob = new Blob(['\uFEFF' + content], { type: mimeType });
+  const isJson = mimeType.includes('json') || /\.json$/i.test(filename || '');
+  const payload = isJson ? content : '\uFEFF' + content;
+  const blob = new Blob([payload], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

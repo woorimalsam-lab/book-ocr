@@ -1,25 +1,43 @@
 /**
  * Local book-quote library & session draft recovery stored in browser localStorage.
- * Supports page numbers, personal reading notes, JSON backup/restore, and full Markdown export.
+ * Supports page numbers, personal reading notes, BOM-safe JSON backup/restore with deduplication,
+ * and full Markdown export.
  */
 
 const LIBRARY_KEY = 'bookscan_saved_library_v1';
 const DRAFT_KEY = 'bookscan_draft_v1';
 const MAX_ENTRIES = 200;
 
+function makeContentFingerprint(entry) {
+  return [
+    (entry.title || '').trim(),
+    (entry.pageRef || '').trim(),
+    (entry.text || '').trim(),
+  ].join('\u0001');
+}
+
 export function loadLibrary() {
   try {
     const raw = localStorage.getItem(LIBRARY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    // Filter out malformed/empty records defensively
+    return parsed.filter((item) => item && typeof item.text === 'string' && item.text.trim().length > 0);
   } catch {
     return [];
   }
 }
 
 function persistLibrary(entries) {
-  localStorage.setItem(LIBRARY_KEY, JSON.stringify(entries.slice(0, MAX_ENTRIES)));
+  try {
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify(entries.slice(0, MAX_ENTRIES)));
+  } catch (err) {
+    if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
+      throw new Error('브라우저 저장 공간이 부족합니다. 오래된 서재 기록을 삭제하거나 JSON으로 백업해 주세요.');
+    }
+    throw err;
+  }
 }
 
 export function saveLibraryEntry({
@@ -38,31 +56,36 @@ export function saveLibraryEntry({
   const entries = loadLibrary();
   const now = new Date().toISOString();
   const entryTitle = (title || '').trim() || `책 발췌 (${now.slice(0, 10)})`;
+  const cleanPageRef = (pageRef || '').trim();
+  const cleanNote = (note || '').trim();
 
-  if (id) {
-    const existingIdx = entries.findIndex((item) => item.id === id);
-    if (existingIdx !== -1) {
-      const updated = {
-        ...entries[existingIdx],
-        title: entryTitle,
-        pageRef: (pageRef || '').trim(),
-        note: (note || '').trim(),
-        pageCount,
-        text: cleanText,
-        updatedAt: now,
-      };
-      entries.splice(existingIdx, 1);
-      entries.unshift(updated);
-      persistLibrary(entries);
-      return updated;
-    }
+  // Match by explicit id OR identical (title + pageRef + text) so repeated clicks update instead of duplicating
+  const targetFp = makeContentFingerprint({ title: entryTitle, pageRef: cleanPageRef, text: cleanText });
+  const existingIdx = entries.findIndex(
+    (item) => (id && item.id === id) || makeContentFingerprint(item) === targetFp
+  );
+
+  if (existingIdx !== -1) {
+    const updated = {
+      ...entries[existingIdx],
+      title: entryTitle,
+      pageRef: cleanPageRef,
+      note: cleanNote,
+      pageCount,
+      text: cleanText,
+      updatedAt: now,
+    };
+    entries.splice(existingIdx, 1);
+    entries.unshift(updated);
+    persistLibrary(entries);
+    return { entry: updated, updatedExisting: true };
   }
 
   const created = {
     id: `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: entryTitle,
-    pageRef: (pageRef || '').trim(),
-    note: (note || '').trim(),
+    pageRef: cleanPageRef,
+    note: cleanNote,
     pageCount,
     text: cleanText,
     createdAt: now,
@@ -70,7 +93,7 @@ export function saveLibraryEntry({
   };
   entries.unshift(created);
   persistLibrary(entries);
-  return created;
+  return { entry: created, updatedExisting: false };
 }
 
 export function deleteLibraryEntry(id) {
@@ -90,7 +113,9 @@ export function exportLibraryJson() {
 }
 
 export function importLibraryJson(jsonString) {
-  const parsed = JSON.parse(jsonString);
+  // Strip UTF-8 BOM if present (handles backups created by Windows editors or older versions)
+  const sanitized = String(jsonString || '').replace(/^\uFEFF/, '').trim();
+  const parsed = JSON.parse(sanitized);
   const incoming = Array.isArray(parsed) ? parsed : parsed?.entries;
   if (!Array.isArray(incoming)) {
     throw new Error('올바른 책갈피 OCR 서재 백업 파일(.json)이 아닙니다.');
@@ -98,31 +123,46 @@ export function importLibraryJson(jsonString) {
 
   const existing = loadLibrary();
   const existingIds = new Set(existing.map((e) => e.id));
+  const existingFingerprints = new Set(existing.map(makeContentFingerprint));
   let added = 0;
+  let skipped = 0;
 
   for (const item of incoming) {
-    if (!item || typeof item.text !== 'string' || !item.text.trim()) continue;
-    const id =
-      typeof item.id === 'string' && !existingIds.has(item.id)
-        ? item.id
-        : `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    existingIds.add(id);
-    existing.push({
-      id,
-      title: String(item.title || '책 발췌').slice(0, 120),
-      pageRef: String(item.pageRef || '').slice(0, 40),
-      note: String(item.note || '').slice(0, 1000),
-      pageCount: Number(item.pageCount) || 1,
+    if (!item || typeof item.text !== 'string' || !item.text.trim()) {
+      skipped++;
+      continue;
+    }
+
+    const normalized = {
+      title: String(item.title || '책 발췌').trim().slice(0, 120) || '책 발췌',
+      pageRef: String(item.pageRef || '').trim().slice(0, 40),
+      note: String(item.note || '').trim().slice(0, 1000),
+      pageCount: Math.max(1, Number(item.pageCount) || 1),
       text: item.text.trim(),
       createdAt: item.createdAt || new Date().toISOString(),
       updatedAt: item.updatedAt || item.createdAt || new Date().toISOString(),
-    });
+    };
+
+    const fp = makeContentFingerprint(normalized);
+    if ((typeof item.id === 'string' && existingIds.has(item.id)) || existingFingerprints.has(fp)) {
+      skipped++;
+      continue;
+    }
+
+    const id =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : `lib-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    existingIds.add(id);
+    existingFingerprints.add(fp);
+    existing.push({ id, ...normalized });
     added++;
   }
 
   existing.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   persistLibrary(existing);
-  return { added, total: existing.length };
+  return { added, skipped, total: existing.length };
 }
 
 export function exportLibraryMarkdown() {

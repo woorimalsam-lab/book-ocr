@@ -34,10 +34,14 @@ const STORAGE_KEYS = {
   apiKey: 'bookscan_gemini_api_key',
   model: 'bookscan_gemini_model',
   engine: 'bookscan_ocr_engine',
+  ocrLang: 'bookscan_ocr_lang',
   theme: 'bookscan_theme',
   fontSize: 'bookscan_font_size',
   serif: 'bookscan_serif_mode',
 };
+
+const VALID_OCR_LANGS = new Set(['kor+eng', 'kor+hanja', 'kor', 'eng', 'jpn', 'multi']);
+const savedLang = localStorage.getItem(STORAGE_KEYS.ocrLang);
 
 const state = {
   pages: [],
@@ -45,7 +49,7 @@ const state = {
   viewMode: 'single', // 'single' | 'combined'
   showRawText: false,
   engine: localStorage.getItem(STORAGE_KEYS.engine) === 'gemini' ? 'gemini' : 'paddle',
-  ocrLang: 'kor+eng',
+  ocrLang: VALID_OCR_LANGS.has(savedLang) ? savedLang : 'kor+eng',
   geminiApiKey: localStorage.getItem(STORAGE_KEYS.apiKey) || '',
   geminiModel: localStorage.getItem(STORAGE_KEYS.model) || 'gemini-2.5-flash',
   cleanupOptions: {
@@ -566,9 +570,20 @@ function handleSaveToLibrary() {
       state.viewMode === 'combined'
         ? Math.max(1, state.pages.filter((p) => p.text.trim()).length)
         : 1;
-    const saved = saveLibraryEntry({ title, pageRef, note, pageCount, text });
+    const { entry: saved, updatedExisting } = saveLibraryEntry({
+      title,
+      pageRef,
+      note,
+      pageCount,
+      text,
+    });
     updateLibraryBadge();
-    showToast(`"${saved.title}"을(를) 내 서재에 보관했습니다.`, 'success');
+    showToast(
+      updatedExisting
+        ? `"${saved.title}" 서재 기록을 최신 내용으로 업데이트했습니다.`
+        : `"${saved.title}"을(를) 내 서재에 보관했습니다.`,
+      'success'
+    );
   } catch (err) {
     showToast(err?.message || '서재에 저장하지 못했습니다.', 'error');
   }
@@ -850,6 +865,7 @@ function clearAllPages() {
   state.combinedOverrideText = null;
   state.undoStack = [];
   els.undoTextBtn.disabled = true;
+  clearDraft();
   renderAll();
   showToast('페이지 목록을 비웠습니다.');
 }
@@ -1387,6 +1403,7 @@ function bindEvents() {
 
   els.ocrLangSelect.addEventListener('change', () => {
     state.ocrLang = els.ocrLangSelect.value;
+    localStorage.setItem(STORAGE_KEYS.ocrLang, state.ocrLang);
   });
 
   // Theme toggle
@@ -1424,9 +1441,13 @@ function bindEvents() {
     if (!file) return;
     try {
       const content = await file.text();
-      const { added, total } = importLibraryJson(content);
+      const { added, skipped, total } = importLibraryJson(content);
       renderLibraryList(els.librarySearchInput.value);
-      showToast(`${added}건을 불러왔습니다. (전체 ${total}건)`, 'success');
+      const msg =
+        skipped > 0
+          ? `${added}건을 복원했습니다. (중복·빈 항목 ${skipped}건 제외 · 전체 ${total}건)`
+          : `${added}건을 복원했습니다. (전체 ${total}건)`;
+      showToast(msg, 'success');
     } catch (err) {
       showToast(err?.message || '백업 파일을 복원하지 못했습니다.', 'error');
     } finally {
@@ -1739,14 +1760,17 @@ function bindEvents() {
   els.fontFamilyBtn.addEventListener('click', () => {
     state.serifMode = !state.serifMode;
     applyTypography();
+  els.ocrLangSelect.value = state.ocrLang;
   });
   els.fontDecBtn.addEventListener('click', () => {
     state.fontSize = Math.max(13, state.fontSize - 1);
     applyTypography();
+  els.ocrLangSelect.value = state.ocrLang;
   });
   els.fontIncBtn.addEventListener('click', () => {
     state.fontSize = Math.min(22, state.fontSize + 1);
     applyTypography();
+  els.ocrLangSelect.value = state.ocrLang;
   });
 
   // Result tabs & cleanup controls
@@ -1909,6 +1933,7 @@ function bindEvents() {
   // Keyboard shortcuts & responsive resize
   window.addEventListener('resize', () => {
     applyTypography();
+  els.ocrLangSelect.value = state.ocrLang;
     editor.render();
   });
 
@@ -1968,6 +1993,7 @@ function init() {
   }
 
   applyTypography();
+  els.ocrLangSelect.value = state.ocrLang;
 
   if (
     'serviceWorker' in navigator &&
