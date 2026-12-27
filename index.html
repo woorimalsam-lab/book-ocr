@@ -2,6 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#c25934" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -18,6 +19,15 @@
     rel="stylesheet"
   />
   <link rel="stylesheet" href="./css/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.26.0/dist/ort.all.bundle.min.mjs",
+        "ppu-ocv/web": "https://cdn.jsdelivr.net/npm/ppu-ocv@4.0.1/index.web.js",
+        "ppu-ocv/canvas-web": "https://cdn.jsdelivr.net/npm/ppu-ocv@4.0.1/index.canvas-web.js"
+      }
+    }
+  </script>
 </head>
 <body>
   <div class="app-shell">
@@ -39,22 +49,22 @@
 
       <div class="topbar-controls">
         <div class="segmented" role="group" aria-label="OCR 엔진 모드">
-          <button type="button" class="seg-btn active" data-engine="tesseract" id="engineTesseractBtn">
-            무료 OCR
+          <button type="button" class="seg-btn active" data-engine="paddle" id="engineTesseractBtn" title="API 키 없이 브라우저에서 실행되는 PP-OCRv5 딥러닝 무료 OCR">
+            무료 AI OCR
           </button>
           <button type="button" class="seg-btn" data-engine="gemini" id="engineGeminiBtn">
             <span class="api-dot" id="apiStatusDot" title="API 키 미설정"></span>
-            AI 고정밀
+            Gemini 고정밀
           </button>
         </div>
 
-        <label class="lang-select-wrap" id="langSelectWrap" title="무료 OCR 인식 언어">
+        <label class="lang-select-wrap" id="langSelectWrap" title="무료 AI OCR 인식 언어">
           <span class="sr-only">인식 언어</span>
           <select id="ocrLangSelect" class="select-compact">
-            <option value="kor" selected>한국어 (추천)</option>
-            <option value="kor+eng">한국어 + 영어</option>
+            <option value="kor" selected>한국어 (PP-OCRv5)</option>
             <option value="eng">영어</option>
             <option value="jpn">일본어</option>
+            <option value="multi">다국어</option>
           </select>
         </label>
 
@@ -259,8 +269,8 @@
             <span class="tool-label">화질·밝기</span>
             <div class="tool-row">
               <div class="segmented segmented-xs" role="group" aria-label="이미지 필터">
-                <button type="button" class="seg-btn" data-filter="original" disabled>원본</button>
-                <button type="button" class="seg-btn active" data-filter="enhance" disabled>선명화</button>
+                <button type="button" class="seg-btn active" data-filter="original" disabled>원본</button>
+                <button type="button" class="seg-btn" data-filter="enhance" disabled>선명화</button>
                 <button type="button" class="seg-btn" data-filter="high-contrast" disabled>고대비</button>
               </div>
               <input type="range" id="brightnessSlider" min="-30" max="30" step="2" value="0" disabled title="밝기 미세 조절" aria-label="밝기 조절" />

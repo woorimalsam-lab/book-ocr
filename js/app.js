@@ -12,8 +12,8 @@ import {
 } from './library.js';
 import {
   proofreadTextWithGemini,
+  runFreeOcr,
   runGeminiOcr,
-  runTesseractOcr,
 } from './ocr-engine.js';
 import { generateQrSvg } from './qrcode.js';
 import {
@@ -37,7 +37,7 @@ const state = {
   activePageId: null,
   viewMode: 'single', // 'single' | 'combined'
   showRawText: false,
-  engine: localStorage.getItem(STORAGE_KEYS.engine) || 'tesseract',
+  engine: localStorage.getItem(STORAGE_KEYS.engine) === 'gemini' ? 'gemini' : 'paddle',
   ocrLang: 'kor',
   geminiApiKey: localStorage.getItem(STORAGE_KEYS.apiKey) || '',
   geminiModel: localStorage.getItem(STORAGE_KEYS.model) || 'gemini-2.5-flash',
@@ -634,7 +634,7 @@ async function addImageFiles(fileList) {
         rotation: 0,
         fineAngle: 0,
         brightness: 0,
-        filter: 'enhance',
+        filter: 'original',
         crop: createDefaultCrop(),
         status: 'idle', // 'idle' | 'processing' | 'done' | 'error'
         confidence: null,
@@ -788,8 +788,8 @@ async function extractPage(page, batchContext = null) {
   try {
     const isGemini = state.engine === 'gemini';
     const processed = renderProcessedForOcr(page, {
-      maxDimension: isGemini ? 2000 : 2200,
-      format: isGemini ? 'image/jpeg' : 'image/png',
+      maxDimension: isGemini ? 2000 : 1800,
+      format: isGemini ? 'image/jpeg' : 'none',
       addQuietPadding: !isGemini,
     });
     const pageNum = state.pages.indexOf(page) + 1;
@@ -819,9 +819,9 @@ async function extractPage(page, batchContext = null) {
       page.rawText = result.text;
       page.text = result.text;
     } else {
-      result = await runTesseractOcr(
-        processed.dataUrl,
-        { lang: state.ocrLang, isCropped: processed.isCropped },
+      result = await runFreeOcr(
+        processed,
+        { lang: state.ocrLang },
         onProgress
       );
       page.rawText = result.text;
@@ -1131,14 +1131,14 @@ function renderResult() {
     !isCombined &&
     page &&
     page.status === 'done' &&
-    page.ocrEngine === 'tesseract' &&
+    page.ocrEngine !== 'gemini' &&
     typeof page.confidence === 'number' &&
     page.confidence < 82;
 
   els.accuracyHintBanner.classList.toggle('hidden', !showHint);
   if (showHint) {
     els.accuracyHintText.textContent =
-      `무료 OCR 인식률 ${page.confidence}% — 책 여백을 잘라내거나 고대비로 다시 추출하면 정확도가 올라갑니다. 굴곡진 휴대폰 사진은 AI 고정밀(Gemini 무료 키)이 훨씬 정확합니다.`;
+      `인식 신뢰도 ${page.confidence}% — 책 여백을 잘라내거나 ‘선명화’ 필터로 다시 추출하면 정확도가 올라갑니다.`;
   }
 }
 
@@ -1225,7 +1225,7 @@ async function captureFromCamera() {
 function bindEvents() {
   // Engine switching
   els.engineTesseractBtn.addEventListener('click', () => {
-    state.engine = 'tesseract';
+    state.engine = 'paddle';
     localStorage.setItem(STORAGE_KEYS.engine, state.engine);
     syncEngineUI();
   });

@@ -260,11 +260,14 @@ export function renderProcessedForOcr(page, { maxDimension = 2200, format = 'ima
   outCtx.drawImage(cropCanvas, pad, pad);
 
   const dataUrl =
-    format === 'image/png'
-      ? outCanvas.toDataURL('image/png')
-      : outCanvas.toDataURL('image/jpeg', 0.92);
+    format === 'none'
+      ? ''
+      : format === 'image/png'
+        ? outCanvas.toDataURL('image/png')
+        : outCanvas.toDataURL('image/jpeg', 0.92);
 
   return {
+    canvas: outCanvas,
     dataUrl,
     width: outCanvas.width,
     height: outCanvas.height,

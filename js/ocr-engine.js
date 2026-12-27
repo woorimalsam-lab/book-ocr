@@ -1,22 +1,192 @@
 /**
- * Dual OCR engine:
- * 1) Free browser OCR powered by Tesseract.js (no API key required)
- *    - Uses high-accuracy 4.0.0_best Korean LSTM model
- *    - Always uses PSM 6 (uniform book text block) to avoid PSM 3 dropping lines on uncropped phone photos
- *    - Reconstructs Korean word spacing & paragraphs from actual glyph bounding-box pixel gaps
- * 2) High-accuracy Gemini Vision API OCR + AI proofreading
+ * Multi-tier OCR engine:
+ * 1) Primary Free Engine: PaddleOCR (PP-OCRv5 Korean deep-learning model via ONNX Runtime Web)
+ *    - 100% free, zero API key, runs locally inside PC/iPad/Phone browsers (WebGPU or WASM)
+ *    - Far higher accuracy than Tesseract on curved, tilted, shadowed, serif Korean book photos
+ * 2) Automatic Fallback Free Engine: Tesseract.js (4.0.0_best Korean LSTM + bbox spacing repair)
+ * 3) Optional Cloud Engine: Gemini Vision API + AI proofreading
  */
+
+const PADDLE_CDN_URL = 'https://cdn.jsdelivr.net/npm/ppu-paddle-ocr@6.12.0/web/index.js';
 
 const TESSERACT_CDN_URLS = [
   'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
   'https://unpkg.com/tesseract.js@5/dist/tesseract.min.js',
 ];
-
 const TESSDATA_BEST_URL = 'https://tessdata.projectnaptha.com/4.0.0_best';
+
+let paddleModulePromise = null;
+let cachedPaddleService = null;
+let cachedPaddleLang = null;
 
 let tesseractScriptPromise = null;
 let cachedWorker = null;
 let cachedWorkerKey = null;
+
+/* ---------------- PaddleOCR (PP-OCRv5 Deep-Learning Browser OCR) ---------------- */
+
+function loadPaddleModule() {
+  if (!paddleModulePromise) {
+    paddleModulePromise = import(PADDLE_CDN_URL).catch((err) => {
+      paddleModulePromise = null;
+      throw err;
+    });
+  }
+  return paddleModulePromise;
+}
+
+function getPaddleModelForLang(mod, lang) {
+  if (lang === 'eng') return mod.V5_EN_MOBILE_MODEL;
+  if (lang === 'jpn') return mod.V3_JAPANESE_MOBILE_MODEL;
+  if (lang === 'multi') return mod.V6_TINY_MODEL;
+  // Default: PP-OCRv5 Korean mobile model (supports Korean + English + digits + punctuation)
+  return mod.V5_KOREAN_MOBILE_MODEL;
+}
+
+function median(values) {
+  if (!values || values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Reconstruct book lines and paragraph breaks from PaddleOCR line-grouped results.
+ */
+export function reconstructTextFromPaddleLines(lines, fallbackText = '') {
+  if (!Array.isArray(lines) || lines.length === 0) {
+    return (fallbackText || '').trim();
+  }
+
+  const parsedLines = [];
+  for (const lineItems of lines) {
+    if (!Array.isArray(lineItems) || lineItems.length === 0) continue;
+    const sorted = [...lineItems].sort((a, b) => (a.box?.x ?? 0) - (b.box?.x ?? 0));
+    const text = sorted
+      .map((item) => (item.text || '').trim())
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (!text) continue;
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const item of sorted) {
+      if (item.box) {
+        const y0 = item.box.y ?? 0;
+        const y1 = y0 + (item.box.height ?? 0);
+        if (y0 < minY) minY = y0;
+        if (y1 > maxY) maxY = y1;
+      }
+    }
+    parsedLines.push({
+      text,
+      y0: Number.isFinite(minY) ? minY : 0,
+      y1: Number.isFinite(maxY) ? maxY : 0,
+      height: Number.isFinite(minY) && Number.isFinite(maxY) ? Math.max(8, maxY - minY) : 24,
+    });
+  }
+
+  if (parsedLines.length === 0) {
+    return (fallbackText || '').trim();
+  }
+
+  const lineHeights = parsedLines.map((l) => l.height);
+  const typicalH = median(lineHeights) || 24;
+
+  const gaps = [];
+  for (let i = 1; i < parsedLines.length; i++) {
+    const gap = parsedLines[i].y0 - parsedLines[i - 1].y1;
+    if (gap > 0 && gap < typicalH * 3) gaps.push(gap);
+  }
+  const typicalGap = median(gaps) || typicalH * 0.55;
+
+  const out = [];
+  for (let i = 0; i < parsedLines.length; i++) {
+    if (i > 0) {
+      const gap = parsedLines[i].y0 - parsedLines[i - 1].y1;
+      if (gap > Math.max(typicalH * 0.9, typicalGap * 1.5)) {
+        out.push('');
+      }
+    }
+    out.push(parsedLines[i].text);
+  }
+
+  return out.join('\n').trim();
+}
+
+/**
+ * Run high-accuracy free in-browser deep-learning OCR using PaddleOCR (PP-OCRv5).
+ * Automatically falls back to Tesseract.js if the device cannot initialize ONNX Runtime Web.
+ */
+export async function runFreeOcr(processed, options = {}, onProgress) {
+  const lang = options.lang || 'kor';
+
+  try {
+    return await runPaddleOcr(processed.canvas, lang, onProgress);
+  } catch (paddleErr) {
+    console.warn('[BookScan] PaddleOCR 초기화 실패, Tesseract 백업 엔진으로 전환합니다:', paddleErr);
+    if (onProgress) {
+      onProgress({ percent: 15, label: '백업 무료 OCR 엔진으로 전환 중...' });
+    }
+    const fallbackUrl =
+      processed.dataUrl || processed.canvas.toDataURL('image/png');
+    const tessLang = lang === 'multi' ? 'kor+eng' : lang;
+    return await runTesseractOcr(fallbackUrl, { lang: tessLang }, onProgress);
+  }
+}
+
+export async function runPaddleOcr(canvas, lang = 'kor', onProgress) {
+  if (onProgress) onProgress({ percent: 8, label: '딥러닝 OCR 엔진(PP-OCRv5) 불러오는 중...' });
+
+  const mod = await loadPaddleModule();
+
+  if (!cachedPaddleService || cachedPaddleLang !== lang) {
+    if (cachedPaddleService) {
+      try {
+        await cachedPaddleService.destroy();
+      } catch {
+        // Ignore cleanup failure
+      }
+      cachedPaddleService = null;
+    }
+
+    if (onProgress) {
+      onProgress({ percent: 26, label: '한국어 AI 인식 모델 다운로드 중 (최초 1회)...' });
+    }
+
+    const model = getPaddleModelForLang(mod, lang);
+    const service = new mod.PaddleOcrService({
+      model,
+      recognition: {
+        mainThreadYieldMs: 12,
+      },
+    });
+    await service.initialize();
+    cachedPaddleService = service;
+    cachedPaddleLang = lang;
+  }
+
+  if (onProgress) onProgress({ percent: 62, label: '책 사진에서 글자 영역 분석·인식 중...' });
+
+  const result = await cachedPaddleService.recognize(canvas);
+
+  if (onProgress) onProgress({ percent: 96, label: '문단 정리 중...' });
+
+  const text = reconstructTextFromPaddleLines(result?.lines, result?.text || '');
+  const rawConf = typeof result?.confidence === 'number' ? result.confidence : 0;
+  const confidence = rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf);
+
+  if (onProgress) onProgress({ percent: 100, label: '인식 완료' });
+
+  return {
+    text,
+    confidence: Math.max(0, Math.min(100, confidence)),
+    engine: 'paddle',
+  };
+}
+
+/* ---------------- Tesseract.js Fallback Engine ---------------- */
 
 function loadTesseractScript() {
   if (window.Tesseract) {
@@ -45,7 +215,7 @@ function loadTesseractScript() {
       }
     }
     tesseractScriptPromise = null;
-    throw new Error('무료 OCR 엔진(Tesseract.js)을 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.');
+    throw new Error('무료 OCR 엔진을 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.');
   })();
 
   return tesseractScriptPromise;
@@ -55,7 +225,7 @@ function translateTesseractStatus(status) {
   const map = {
     'loading tesseract core': 'OCR 코어 불러오는 중',
     'initializing tesseract': 'OCR 엔진 초기화 중',
-    'loading language traineddata': '고정밀 언어 모델 다운로드 중 (최초 1회)',
+    'loading language traineddata': '언어 모델 다운로드 중 (최초 1회)',
     'initializing api': '인식 준비 중',
     'recognizing text': '글자 인식 중',
   };
@@ -66,18 +236,6 @@ const HANGUL_RE = /[가-힣]/;
 const OPENING_PUNCT_RE = /[“"‘'(\[「『《〈]$/;
 const CLOSING_PUNCT_RE = /^[”"’'),.!?;:\]」』》〉…]/;
 
-function median(values) {
-  if (!values || values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-/**
- * Reconstruct clean Korean book lines & paragraphs from Tesseract word bounding boxes.
- * Fixes Tesseract's notorious syllable-splitting ("책 을 읽 다 가" -> "책을 읽다가")
- * using actual pixel distances between adjacent glyph boxes instead of guessing.
- */
 export function reconstructTextFromBlocks(blocks, lang = 'kor') {
   if (!Array.isArray(blocks) || blocks.length === 0) return null;
 
@@ -90,7 +248,6 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
         const words = (line.words || []).filter((w) => {
           const t = (w.text || '').trim();
           if (!t) return false;
-          // Drop isolated very-low-confidence non-word border/dust artifacts
           if (t.length === 1 && !HANGUL_RE.test(t) && !/[a-zA-Z0-9]/.test(t) && (w.confidence || 0) < 35) {
             return false;
           }
@@ -104,11 +261,8 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
   }
 
   if (allLines.length === 0) return null;
-
-  // Sort lines strictly top-to-bottom (guards against minor vertical jitter)
   allLines.sort((a, b) => a.bbox.y0 - b.bbox.y0);
 
-  // Estimate typical single-character width across Hangul tokens on the page
   const charWidths = [];
   const lineHeights = [];
   for (const line of allLines) {
@@ -128,22 +282,16 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
   const pageLineH = median(lineHeights) || 28;
   const pageCharW = median(charWidths) || pageLineH * 0.9;
 
-  // Estimate typical vertical gap between consecutive body lines for paragraph detection
   const verticalGaps = [];
   for (let i = 1; i < allLines.length; i++) {
     const gapY = allLines[i].bbox.y0 - allLines[i - 1].bbox.y1;
-    if (gapY > 0 && gapY < pageLineH * 3) {
-      verticalGaps.push(gapY);
-    }
+    if (gapY > 0 && gapY < pageLineH * 3) verticalGaps.push(gapY);
   }
   const typicalLineGap = median(verticalGaps) || pageLineH * 0.6;
 
   const outputLines = [];
-
   for (let li = 0; li < allLines.length; li++) {
     const line = allLines[li];
-
-    // Insert a blank line when vertical spacing indicates a true paragraph break
     if (li > 0) {
       const gapY = line.bbox.y0 - allLines[li - 1].bbox.y1;
       if (gapY > Math.max(pageLineH * 0.95, typicalLineGap * 1.48)) {
@@ -152,8 +300,6 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
     }
 
     const words = [...line.words].sort((a, b) => (a.bbox?.x0 || 0) - (b.bbox?.x0 || 0));
-
-    // Local line char width fallback
     const localCharWidths = [];
     for (const w of words) {
       const t = w.text.trim();
@@ -170,7 +316,6 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
       const cur = words[wi];
       const token = cur.text.trim();
       if (!token) continue;
-
       if (wi === 0 || !lineText) {
         lineText = token;
         continue;
@@ -178,46 +323,34 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
 
       const prev = words[wi - 1];
       const prevText = prev.text.trim();
-      const gapPx =
-        cur.bbox && prev.bbox ? cur.bbox.x0 - prev.bbox.x1 : charW * 0.4;
+      const gapPx = cur.bbox && prev.bbox ? cur.bbox.x0 - prev.bbox.x1 : charW * 0.4;
       const gapRatio = gapPx / Math.max(8, charW);
-
       const prevEndsHangul = HANGUL_RE.test(prevText.slice(-1));
       const curStartsHangul = HANGUL_RE.test(token[0]);
 
       let joinWithSpace = true;
-
       if (OPENING_PUNCT_RE.test(prevText) || CLOSING_PUNCT_RE.test(token)) {
         joinWithSpace = false;
       } else if (isKorean && prevEndsHangul && curStartsHangul) {
-        // Real Korean word space (spacebar + sidebearings) is >= ~34% of a Hangul glyph width;
-        // Intra-word gaps next to narrow-ink glyphs (이, 기, 리, 지, 사) can reach ~28%.
         joinWithSpace = gapRatio >= 0.31;
       } else if (isKorean && (prevEndsHangul || curStartsHangul)) {
-        // Hangul + number/punctuation/short Latin (e.g. "제 1 장" -> "제1장")
         joinWithSpace = gapRatio >= 0.30;
       } else {
         joinWithSpace = gapRatio >= 0.16;
       }
-
       lineText += joinWithSpace ? ` ${token}` : token;
     }
 
-    if (lineText.trim()) {
-      outputLines.push(lineText.trim());
-    }
+    if (lineText.trim()) outputLines.push(lineText.trim());
   }
 
   return outputLines.join('\n').trim();
 }
 
-/**
- * Run free in-browser OCR using Tesseract.js with high-accuracy Korean LSTM model.
- */
 export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
   const lang = typeof options === 'string' ? options : options.lang || 'kor';
 
-  if (onProgress) onProgress({ percent: 5, label: '고정밀 무료 OCR 엔진 준비 중...' });
+  if (onProgress) onProgress({ percent: 5, label: '백업 무료 OCR 엔진 준비 중...' });
 
   const Tesseract = await loadTesseractScript();
   const workerKey = `${lang}|best`;
@@ -252,15 +385,12 @@ export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
     cachedWorkerKey = workerKey;
   }
 
-  // Always use PSM 6 (single uniform text block) for book pages:
-  // PSM 3 (auto) frequently mis-segments phone photos with desk margins/shadows and drops paragraphs.
   await cachedWorker.setParameters({
     tessedit_pageseg_mode: '6',
     preserve_interword_spaces: '1',
     user_defined_dpi: '300',
   });
 
-  // Request `blocks: true` so we receive word-level bounding boxes for geometric Korean spacing repair
   const result = await cachedWorker.recognize(imageDataUrl, {}, { text: true, blocks: true });
   if (onProgress) onProgress({ percent: 100, label: '인식 완료' });
 
@@ -274,9 +404,8 @@ export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
   };
 }
 
-/**
- * Extract base64 payload and mime type from a data URL.
- */
+/* ---------------- Gemini Vision API & Proofreading ---------------- */
+
 function parseDataUrl(dataUrl) {
   const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
   if (!match) {
@@ -285,9 +414,6 @@ function parseDataUrl(dataUrl) {
   return { mimeType: match[1], base64Data: match[2] };
 }
 
-/**
- * Parse friendly error message from Gemini REST response.
- */
 async function extractGeminiError(response) {
   try {
     const json = await response.json();
@@ -307,17 +433,14 @@ async function extractGeminiError(response) {
   }
 }
 
-/**
- * Run high-accuracy OCR using Gemini Vision API.
- */
 export async function runGeminiOcr(imageDataUrl, options, onProgress) {
   const { apiKey, model = 'gemini-2.5-flash', removePageNumbers = true, mergeParagraphs = true } = options;
 
   if (!apiKey || !apiKey.trim()) {
-    throw new Error('Gemini API 키가 입력되지 않았습니다. 상단 설정에서 API 키를 입력하거나 무료 OCR 모드를 사용해 주세요.');
+    throw new Error('Gemini API 키가 입력되지 않았습니다. 상단 설정에서 API 키를 입력하거나 무료 AI OCR 모드를 사용해 주세요.');
   }
 
-  if (onProgress) onProgress({ percent: 25, label: 'AI 고정밀 인식 요청 중...' });
+  if (onProgress) onProgress({ percent: 25, label: 'Gemini 고정밀 인식 요청 중...' });
 
   const { mimeType, base64Data } = parseDataUrl(imageDataUrl);
   const promptLines = [
@@ -386,9 +509,6 @@ export async function runGeminiOcr(imageDataUrl, options, onProgress) {
   };
 }
 
-/**
- * Use Gemini API to proofread OCR typos and restore clean paragraphs from extracted text.
- */
 export async function proofreadTextWithGemini(text, { apiKey, model = 'gemini-2.5-flash' }) {
   if (!apiKey || !apiKey.trim()) {
     throw new Error('AI 오타 교정을 사용하려면 상단 설정에서 Gemini API 키를 입력해 주세요.');
