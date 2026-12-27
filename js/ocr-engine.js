@@ -1,6 +1,9 @@
 /**
  * Dual OCR engine:
  * 1) Free browser OCR powered by Tesseract.js (no API key required)
+ *    - Uses high-accuracy 4.0.0_best Korean LSTM model
+ *    - Always uses PSM 6 (uniform book text block) to avoid PSM 3 dropping lines on uncropped phone photos
+ *    - Reconstructs Korean word spacing & paragraphs from actual glyph bounding-box pixel gaps
  * 2) High-accuracy Gemini Vision API OCR + AI proofreading
  */
 
@@ -9,7 +12,6 @@ const TESSERACT_CDN_URLS = [
   'https://unpkg.com/tesseract.js@5/dist/tesseract.min.js',
 ];
 
-// High-accuracy LSTM traineddata (significantly better on Korean Hangul than default fast model)
 const TESSDATA_BEST_URL = 'https://tessdata.projectnaptha.com/4.0.0_best';
 
 let tesseractScriptPromise = null;
@@ -53,20 +55,167 @@ function translateTesseractStatus(status) {
   const map = {
     'loading tesseract core': 'OCR 코어 불러오는 중',
     'initializing tesseract': 'OCR 엔진 초기화 중',
-    'loading language traineddata': '언어 모델 다운로드 중 (최초 1회)',
+    'loading language traineddata': '고정밀 언어 모델 다운로드 중 (최초 1회)',
     'initializing api': '인식 준비 중',
     'recognizing text': '글자 인식 중',
   };
   return map[status] || status || '처리 중';
 }
 
+const HANGUL_RE = /[가-힣]/;
+const OPENING_PUNCT_RE = /[“"‘'(\[「『《〈]$/;
+const CLOSING_PUNCT_RE = /^[”"’'),.!?;:\]」』》〉…]/;
+
+function median(values) {
+  if (!values || values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Reconstruct clean Korean book lines & paragraphs from Tesseract word bounding boxes.
+ * Fixes Tesseract's notorious syllable-splitting ("책 을 읽 다 가" -> "책을 읽다가")
+ * using actual pixel distances between adjacent glyph boxes instead of guessing.
+ */
+export function reconstructTextFromBlocks(blocks, lang = 'kor') {
+  if (!Array.isArray(blocks) || blocks.length === 0) return null;
+
+  const isKorean = lang.includes('kor');
+  const allLines = [];
+
+  for (const block of blocks) {
+    for (const para of block.paragraphs || []) {
+      for (const line of para.lines || []) {
+        const words = (line.words || []).filter((w) => {
+          const t = (w.text || '').trim();
+          if (!t) return false;
+          // Drop isolated very-low-confidence non-word border/dust artifacts
+          if (t.length === 1 && !HANGUL_RE.test(t) && !/[a-zA-Z0-9]/.test(t) && (w.confidence || 0) < 35) {
+            return false;
+          }
+          return true;
+        });
+        if (words.length > 0 && line.bbox) {
+          allLines.push({ words, bbox: line.bbox });
+        }
+      }
+    }
+  }
+
+  if (allLines.length === 0) return null;
+
+  // Sort lines strictly top-to-bottom (guards against minor vertical jitter)
+  allLines.sort((a, b) => a.bbox.y0 - b.bbox.y0);
+
+  // Estimate typical single-character width across Hangul tokens on the page
+  const charWidths = [];
+  const lineHeights = [];
+  for (const line of allLines) {
+    lineHeights.push(Math.max(8, line.bbox.y1 - line.bbox.y0));
+    for (const w of line.words) {
+      const text = w.text.trim();
+      const chars = [...text];
+      if (chars.length > 0 && w.bbox) {
+        const ww = w.bbox.x1 - w.bbox.x0;
+        if (ww > 4 && (!isKorean || HANGUL_RE.test(text))) {
+          charWidths.push(ww / chars.length);
+        }
+      }
+    }
+  }
+
+  const pageLineH = median(lineHeights) || 28;
+  const pageCharW = median(charWidths) || pageLineH * 0.9;
+
+  // Estimate typical vertical gap between consecutive body lines for paragraph detection
+  const verticalGaps = [];
+  for (let i = 1; i < allLines.length; i++) {
+    const gapY = allLines[i].bbox.y0 - allLines[i - 1].bbox.y1;
+    if (gapY > 0 && gapY < pageLineH * 3) {
+      verticalGaps.push(gapY);
+    }
+  }
+  const typicalLineGap = median(verticalGaps) || pageLineH * 0.6;
+
+  const outputLines = [];
+
+  for (let li = 0; li < allLines.length; li++) {
+    const line = allLines[li];
+
+    // Insert a blank line when vertical spacing indicates a true paragraph break
+    if (li > 0) {
+      const gapY = line.bbox.y0 - allLines[li - 1].bbox.y1;
+      if (gapY > Math.max(pageLineH * 0.95, typicalLineGap * 1.48)) {
+        outputLines.push('');
+      }
+    }
+
+    const words = [...line.words].sort((a, b) => (a.bbox?.x0 || 0) - (b.bbox?.x0 || 0));
+
+    // Local line char width fallback
+    const localCharWidths = [];
+    for (const w of words) {
+      const t = w.text.trim();
+      const chars = [...t];
+      if (chars.length > 0 && w.bbox && HANGUL_RE.test(t)) {
+        const cw = (w.bbox.x1 - w.bbox.x0) / chars.length;
+        if (cw > 4) localCharWidths.push(cw);
+      }
+    }
+    const charW = median(localCharWidths) || pageCharW;
+
+    let lineText = '';
+    for (let wi = 0; wi < words.length; wi++) {
+      const cur = words[wi];
+      const token = cur.text.trim();
+      if (!token) continue;
+
+      if (wi === 0 || !lineText) {
+        lineText = token;
+        continue;
+      }
+
+      const prev = words[wi - 1];
+      const prevText = prev.text.trim();
+      const gapPx =
+        cur.bbox && prev.bbox ? cur.bbox.x0 - prev.bbox.x1 : charW * 0.4;
+      const gapRatio = gapPx / Math.max(8, charW);
+
+      const prevEndsHangul = HANGUL_RE.test(prevText.slice(-1));
+      const curStartsHangul = HANGUL_RE.test(token[0]);
+
+      let joinWithSpace = true;
+
+      if (OPENING_PUNCT_RE.test(prevText) || CLOSING_PUNCT_RE.test(token)) {
+        joinWithSpace = false;
+      } else if (isKorean && prevEndsHangul && curStartsHangul) {
+        // Real Korean word space is >= ~28% of a Hangul glyph width;
+        // Tesseract intra-word syllable splits have pixel gaps <= ~18% of glyph width.
+        joinWithSpace = gapRatio >= 0.23;
+      } else if (isKorean && (prevEndsHangul || curStartsHangul)) {
+        // Hangul + number/punctuation/short Latin (e.g. "제 1 장" -> "제1장")
+        joinWithSpace = gapRatio >= 0.24;
+      } else {
+        joinWithSpace = gapRatio >= 0.16;
+      }
+
+      lineText += joinWithSpace ? ` ${token}` : token;
+    }
+
+    if (lineText.trim()) {
+      outputLines.push(lineText.trim());
+    }
+  }
+
+  return outputLines.join('\n').trim();
+}
+
 /**
  * Run free in-browser OCR using Tesseract.js with high-accuracy Korean LSTM model.
  */
 export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
-  // Backwards-compatible signature: options can be string lang or object
   const lang = typeof options === 'string' ? options : options.lang || 'kor';
-  const isCropped = typeof options === 'object' ? Boolean(options.isCropped) : false;
 
   if (onProgress) onProgress({ percent: 5, label: '고정밀 무료 OCR 엔진 준비 중...' });
 
@@ -93,32 +242,33 @@ export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
     };
 
     try {
-      // Load high-accuracy 4.0.0_best model first
       cachedWorker = await Tesseract.createWorker(lang, 1, {
         langPath: TESSDATA_BEST_URL,
         logger,
       });
     } catch {
-      // Fallback to default CDN model if best mirror is unreachable
       cachedWorker = await Tesseract.createWorker(lang, 1, { logger });
     }
     cachedWorkerKey = workerKey;
   }
 
-  // Configure page segmentation mode:
-  // PSM 6 (single uniform block) works best when user cropped a text block;
-  // PSM 3 (fully automatic) works best for full book pages with headers/margins.
+  // Always use PSM 6 (single uniform text block) for book pages:
+  // PSM 3 (auto) frequently mis-segments phone photos with desk margins/shadows and drops paragraphs.
   await cachedWorker.setParameters({
-    tessedit_pageseg_mode: isCropped ? '6' : '3',
-    preserve_interword_spaces: '0',
+    tessedit_pageseg_mode: '6',
+    preserve_interword_spaces: '1',
     user_defined_dpi: '300',
   });
 
-  const result = await cachedWorker.recognize(imageDataUrl);
+  // Request `blocks: true` so we receive word-level bounding boxes for geometric Korean spacing repair
+  const result = await cachedWorker.recognize(imageDataUrl, {}, { text: true, blocks: true });
   if (onProgress) onProgress({ percent: 100, label: '인식 완료' });
 
+  const reconstructed = reconstructTextFromBlocks(result?.data?.blocks, lang);
+  const rawText = (reconstructed || result?.data?.text || '').trim();
+
   return {
-    text: (result?.data?.text || '').trim(),
+    text: rawText,
     confidence: Math.round(result?.data?.confidence || 0),
     engine: 'tesseract',
   };
@@ -225,7 +375,6 @@ export async function runGeminiOcr(imageDataUrl, options, onProgress) {
     .join('')
     .trim();
 
-  // Strip accidental code fences if returned
   text = text.replace(/^```(?:text|markdown|md)?\s*/i, '').replace(/\s*```$/, '').trim();
 
   if (onProgress) onProgress({ percent: 100, label: 'AI 인식 완료' });

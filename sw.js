@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bookscan-ocr-v4';
+const CACHE_NAME = 'bookscan-ocr-v5';
 const APP_SHELL = [
   './',
   './index.html',
