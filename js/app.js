@@ -1,13 +1,20 @@
 import {
   BookImageEditor,
   createDefaultCrop,
+  detectAutoCrop,
   generateSampleBookBlob,
   renderProcessedForOcr,
 } from './image-editor.js';
 import {
+  clearDraft,
   deleteLibraryEntry,
+  exportLibraryJson,
+  exportLibraryMarkdown,
   formatEntryDate,
+  importLibraryJson,
+  loadDraft,
   loadLibrary,
+  saveDraft,
   saveLibraryEntry,
 } from './library.js';
 import {
@@ -45,10 +52,12 @@ const state = {
     mergeParagraphs: true,
     removePageNumbers: true,
     fixSpacing: true,
+    splitSentences: false,
   },
   fontSize: Number(localStorage.getItem(STORAGE_KEYS.fontSize)) || 15,
   serifMode: localStorage.getItem(STORAGE_KEYS.serif) === 'true',
   unwarpPage: false,
+  showOcrBoxes: false,
   combinedOverrideText: null,
   undoStack: [],
   isSpeaking: false,
@@ -112,11 +121,13 @@ const els = {
   fineAngleSlider: document.getElementById('fineAngleSlider'),
   fineAngleValue: document.getElementById('fineAngleValue'),
   resetAngleBtn: document.getElementById('resetAngleBtn'),
+  autoCropBtn: document.getElementById('autoCropBtn'),
   cropFullBtn: document.getElementById('cropFullBtn'),
   cropLeftBtn: document.getElementById('cropLeftBtn'),
   cropRightBtn: document.getElementById('cropRightBtn'),
   splitSpreadBtn: document.getElementById('splitSpreadBtn'),
   optUnwarpPage: document.getElementById('optUnwarpPage'),
+  optShowBoxes: document.getElementById('optShowBoxes'),
   filterButtons: Array.from(document.querySelectorAll('[data-filter]')),
   brightnessSlider: document.getElementById('brightnessSlider'),
   brightnessValue: document.getElementById('brightnessValue'),
@@ -139,6 +150,7 @@ const els = {
   optMergeParagraphs: document.getElementById('optMergeParagraphs'),
   optRemovePageNum: document.getElementById('optRemovePageNum'),
   optFixSpacing: document.getElementById('optFixSpacing'),
+  optSplitSentences: document.getElementById('optSplitSentences'),
   undoTextBtn: document.getElementById('undoTextBtn'),
   recleanBtn: document.getElementById('recleanBtn'),
   toggleRawBtn: document.getElementById('toggleRawBtn'),
@@ -147,6 +159,8 @@ const els = {
   fontIncBtn: document.getElementById('fontIncBtn'),
 
   bookTitleInput: document.getElementById('bookTitleInput'),
+  bookPageInput: document.getElementById('bookPageInput'),
+  readingNoteInput: document.getElementById('readingNoteInput'),
   separatorSelect: document.getElementById('separatorSelect'),
   accuracyHintBanner: document.getElementById('accuracyHintBanner'),
   accuracyHintText: document.getElementById('accuracyHintText'),
@@ -160,6 +174,7 @@ const els = {
   copyQuoteBtn: document.getElementById('copyQuoteBtn'),
   copyTextBtn: document.getElementById('copyTextBtn'),
   downloadTxtBtn: document.getElementById('downloadTxtBtn'),
+  printPdfBtn: document.getElementById('printPdfBtn'),
   downloadMdBtn: document.getElementById('downloadMdBtn'),
 
   libraryModal: document.getElementById('libraryModal'),
@@ -168,6 +183,10 @@ const els = {
   doneLibraryBtn: document.getElementById('doneLibraryBtn'),
   librarySearchInput: document.getElementById('librarySearchInput'),
   libraryList: document.getElementById('libraryList'),
+  importLibraryInput: document.getElementById('importLibraryInput'),
+  exportLibraryJsonBtn: document.getElementById('exportLibraryJsonBtn'),
+  importLibraryJsonBtn: document.getElementById('importLibraryJsonBtn'),
+  exportLibraryMdBtn: document.getElementById('exportLibraryMdBtn'),
 
   connectModal: document.getElementById('connectModal'),
   connectQrBox: document.getElementById('connectQrBox'),
@@ -438,7 +457,9 @@ function renderLibraryList(query = '') {
     ? all.filter(
         (it) =>
           it.title.toLowerCase().includes(q) ||
-          it.text.toLowerCase().includes(q)
+          it.text.toLowerCase().includes(q) ||
+          (it.note || '').toLowerCase().includes(q) ||
+          (it.pageRef || '').toLowerCase().includes(q)
       )
     : all;
 
@@ -453,12 +474,19 @@ function renderLibraryList(query = '') {
   for (const entry of items) {
     const card = document.createElement('article');
     card.className = 'library-item';
+    const titleWithRef = entry.pageRef
+      ? `${escapeHtml(entry.title)} <span class="badge">${escapeHtml(entry.pageRef)}</span>`
+      : escapeHtml(entry.title);
+    const noteHtml = entry.note
+      ? `<p class="library-item-note">메모: ${escapeHtml(entry.note)}</p>`
+      : '';
     card.innerHTML = `
       <div class="library-item-top">
-        <span class="library-item-title">${escapeHtml(entry.title)}</span>
+        <span class="library-item-title">${titleWithRef}</span>
         <span class="library-item-date">${escapeHtml(formatEntryDate(entry.updatedAt || entry.createdAt))}</span>
       </div>
       <p class="library-item-preview">${escapeHtml(entry.text)}</p>
+      ${noteHtml}
       <div class="library-item-actions">
         <span class="meta-text">${entry.pageCount || 1}페이지 · ${entry.text.length.toLocaleString()}자</span>
         <div class="library-btn-row">
@@ -477,6 +505,8 @@ function renderLibraryList(query = '') {
 
       if (act === 'load') {
         els.bookTitleInput.value = entry.title;
+        els.bookPageInput.value = entry.pageRef || '';
+        els.readingNoteInput.value = entry.note || '';
         if (state.viewMode === 'single' && getActivePage()) {
           pushUndoSnapshot();
           getActivePage().text = entry.text;
@@ -486,14 +516,18 @@ function renderLibraryList(query = '') {
           els.resultTextarea.value = entry.text;
           updateStats(entry.text);
         }
+        persistCurrentDraft();
         closeLibraryModal();
         if (isMobileViewport()) setMobileTab('result');
         showToast(`"${entry.title}" 기록을 불러왔습니다.`, 'success');
       } else if (act === 'copy') {
-        await copyToClipboard(entry.text);
+        const out = entry.note ? `${entry.text}\n\n[메모] ${entry.note}` : entry.text;
+        await copyToClipboard(out);
         showToast('서재 기록을 클립보드에 복사했습니다.', 'success');
       } else if (act === 'md') {
-        const md = `# ${entry.title}\n\n> 저장일: ${formatEntryDate(entry.updatedAt || entry.createdAt)}\n\n${entry.text}\n`;
+        const heading = entry.pageRef ? `# ${entry.title} (${entry.pageRef})` : `# ${entry.title}`;
+        const noteBlock = entry.note ? `\n\n### 독서 메모\n\n${entry.note}` : '';
+        const md = `${heading}\n\n> 저장일: ${formatEntryDate(entry.updatedAt || entry.createdAt)}\n\n${entry.text}${noteBlock}\n`;
         const safeName = entry.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || '책발췌';
         downloadTextFile(md, `${safeName}.md`, 'text/markdown;charset=utf-8');
         showToast('.md 파일로 저장했습니다.', 'success');
@@ -526,16 +560,87 @@ function handleSaveToLibrary() {
   if (!text) return;
   try {
     const title = els.bookTitleInput.value.trim();
+    const pageRef = els.bookPageInput.value.trim();
+    const note = els.readingNoteInput.value.trim();
     const pageCount =
       state.viewMode === 'combined'
         ? Math.max(1, state.pages.filter((p) => p.text.trim()).length)
         : 1;
-    const saved = saveLibraryEntry({ title, pageCount, text });
+    const saved = saveLibraryEntry({ title, pageRef, note, pageCount, text });
     updateLibraryBadge();
     showToast(`"${saved.title}"을(를) 내 서재에 보관했습니다.`, 'success');
   } catch (err) {
     showToast(err?.message || '서재에 저장하지 못했습니다.', 'error');
   }
+}
+
+function persistCurrentDraft() {
+  const text = els.resultTextarea.value;
+  if (!text.trim()) {
+    clearDraft();
+    return;
+  }
+  saveDraft({
+    title: els.bookTitleInput.value,
+    pageRef: els.bookPageInput.value,
+    note: els.readingNoteInput.value,
+    text,
+  });
+}
+
+function openPrintablePdfNote() {
+  const bodyText = els.resultTextarea.value.trim();
+  if (!bodyText) return;
+  const title = els.bookTitleInput.value.trim() || '책갈피 OCR 독서 발췌';
+  const pageRef = els.bookPageInput.value.trim();
+  const note = els.readingNoteInput.value.trim();
+  const dateStr = new Date().toISOString().slice(0, 10);
+
+  const paragraphsHtml = bodyText
+    .split(/\n\s*\n/)
+    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+
+  const noteHtml = note
+    ? `<section class="note"><h2>독서 메모</h2><p>${escapeHtml(note).replace(/\n/g, '<br/>')}</p></section>`
+    : '';
+
+  const printWin = window.open('', '_blank', 'width=820,height=920');
+  if (!printWin) {
+    showToast('팝업이 차단되어 인쇄 창을 열 수 없습니다. 팝업 허용 후 다시 시도해 주세요.', 'error');
+    return;
+  }
+
+  printWin.document.write(`<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(title)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;700&family=Noto+Sans+KR:wght@400;600&display=swap" rel="stylesheet" />
+  <style>
+    @page { margin: 22mm 18mm; }
+    body { font-family: 'Noto Serif KR', Georgia, serif; color: #1f1c19; max-width: 680px; margin: 32px auto; padding: 0 20px; line-height: 1.95; font-size: 15px; }
+    header { border-bottom: 2px solid #c25934; padding-bottom: 12px; margin-bottom: 24px; }
+    h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.02em; }
+    .meta { font-family: 'Noto Sans KR', sans-serif; font-size: 12.5px; color: #696258; }
+    article p { margin: 0 0 16px; text-align: justify; }
+    .note { margin-top: 28px; padding: 14px 18px; background: #faf7f1; border-left: 4px solid #c25934; border-radius: 0 8px 8px 0; }
+    .note h2 { margin: 0 0 6px; font-family: 'Noto Sans KR', sans-serif; font-size: 13px; color: #8f391b; }
+    .note p { margin: 0; font-size: 14px; }
+    @media print { body { margin: 0; padding: 0; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>${escapeHtml(title)}</h1>
+    <div class="meta">${dateStr}${pageRef ? ` · ${escapeHtml(pageRef)}` : ''} · 책갈피 OCR</div>
+  </header>
+  <article>${paragraphsHtml}</article>
+  ${noteHtml}
+  <script>window.onload = () => { setTimeout(() => window.print(), 250); };</script>
+</body>
+</html>`);
+  printWin.document.close();
 }
 
 /* ---------------- Find & Replace & TTS ---------------- */
@@ -851,6 +956,8 @@ async function extractPage(page, batchContext = null) {
 
     page.confidence = result.confidence;
     page.ocrEngine = result.engine;
+    page.ocrBoxes = Array.isArray(result.boxes) ? result.boxes : [];
+    page.ocrCrop = { ...page.crop };
     page.status = 'done';
     state.combinedOverrideText = null;
     return true;
@@ -985,6 +1092,7 @@ function renderControlsDisabled() {
   els.rotateRightBtn.disabled = !page || busy;
   els.fineAngleSlider.disabled = !page || busy;
   els.resetAngleBtn.disabled = !page || busy;
+  els.autoCropBtn.disabled = !page || busy;
   els.cropFullBtn.disabled = !page || busy;
   els.cropLeftBtn.disabled = !page || busy;
   els.cropRightBtn.disabled = !page || busy;
@@ -1108,6 +1216,8 @@ function getDisplayedText() {
     return buildCombinedDocument(state.pages, {
       separator: els.separatorSelect.value,
       bookTitle: els.bookTitleInput.value,
+      pageRef: els.bookPageInput.value,
+      readingNote: els.readingNoteInput.value,
       format: 'txt',
     });
   }
@@ -1125,6 +1235,7 @@ function updateStats(text) {
   els.copyQuoteBtn.disabled = !hasText;
   els.copyTextBtn.disabled = !hasText;
   els.downloadTxtBtn.disabled = !hasText;
+  els.printPdfBtn.disabled = !hasText;
   els.downloadMdBtn.disabled = !hasText;
   els.ttsBtn.disabled = !hasText;
   if (navigator.share) {
@@ -1154,6 +1265,9 @@ function renderResult() {
   els.resultTextarea.value = text;
   els.resultTextarea.readOnly = !isCombined && state.showRawText;
   updateStats(text);
+  if (text.trim()) {
+    persistCurrentDraft();
+  }
 
   // Show accuracy guidance banner when free OCR confidence is low
   const showHint =
@@ -1291,6 +1405,42 @@ function bindEvents() {
     renderLibraryList(els.librarySearchInput.value);
   });
   els.saveToLibraryBtn.addEventListener('click', handleSaveToLibrary);
+  els.exportLibraryJsonBtn.addEventListener('click', () => {
+    const entries = loadLibrary();
+    if (entries.length === 0) {
+      showToast('백업할 서재 기록이 없습니다.', 'info');
+      return;
+    }
+    const json = exportLibraryJson();
+    downloadTextFile(json, `책갈피OCR_서재백업_${new Date().toISOString().slice(0, 10)}.json`, 'application/json;charset=utf-8');
+    showToast(`서재 ${entries.length}건을 JSON으로 백업했습니다.`, 'success');
+  });
+  els.importLibraryJsonBtn.addEventListener('click', () => {
+    els.importLibraryInput.click();
+  });
+  els.importLibraryInput.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      const { added, total } = importLibraryJson(content);
+      renderLibraryList(els.librarySearchInput.value);
+      showToast(`${added}건을 불러왔습니다. (전체 ${total}건)`, 'success');
+    } catch (err) {
+      showToast(err?.message || '백업 파일을 복원하지 못했습니다.', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
+  els.exportLibraryMdBtn.addEventListener('click', () => {
+    const md = exportLibraryMarkdown();
+    if (!md) {
+      showToast('내보낼 서재 기록이 없습니다.', 'info');
+      return;
+    }
+    downloadTextFile(md, `책갈피OCR_전체서재_${new Date().toISOString().slice(0, 10)}.md`, 'text/markdown;charset=utf-8');
+    showToast('전체 서재를 Markdown 파일로 저장했습니다.', 'success');
+  });
 
   // Connect Modal & Mobile Tab Bar
   els.openConnectBtn.addEventListener('click', openConnectModal);
@@ -1455,6 +1605,15 @@ function bindEvents() {
     editor.invalidateBase();
   });
 
+  els.autoCropBtn.addEventListener('click', () => {
+    const page = getActivePage();
+    if (!page) return;
+    page.crop = detectAutoCrop(page);
+    editor.render();
+    updateCropReadout(page.crop);
+    showToast('책 여백을 자동으로 잘라냈습니다. 필요하면 모서리를 미세 조정하세요.', 'success');
+  });
+
   els.cropFullBtn.addEventListener('click', () => {
     const page = getActivePage();
     if (!page) return;
@@ -1485,6 +1644,17 @@ function bindEvents() {
     state.unwarpPage = els.optUnwarpPage.checked;
     if (state.unwarpPage) {
       showToast('굴곡 펴기(UVDoc)가 켜졌습니다. 휘어진 책 페이지를 편 뒤 인식합니다.');
+    }
+  });
+
+  els.optShowBoxes.addEventListener('change', () => {
+    state.showOcrBoxes = els.optShowBoxes.checked;
+    editor.setShowOcrBoxes(state.showOcrBoxes);
+    if (state.showOcrBoxes) {
+      const page = getActivePage();
+      if (!page || !page.ocrBoxes || page.ocrBoxes.length === 0) {
+        showToast('추출 완료된 페이지에서 초록·주황·빨강 인식 박스가 표시됩니다.');
+      }
     }
   });
 
@@ -1596,9 +1766,15 @@ function bindEvents() {
     state.cleanupOptions.mergeParagraphs = els.optMergeParagraphs.checked;
     state.cleanupOptions.removePageNumbers = els.optRemovePageNum.checked;
     state.cleanupOptions.fixSpacing = els.optFixSpacing.checked;
+    state.cleanupOptions.splitSentences = els.optSplitSentences.checked;
   };
 
-  for (const checkbox of [els.optMergeParagraphs, els.optRemovePageNum, els.optFixSpacing]) {
+  for (const checkbox of [
+    els.optMergeParagraphs,
+    els.optRemovePageNum,
+    els.optFixSpacing,
+    els.optSplitSentences,
+  ]) {
     checkbox.addEventListener('change', () => {
       syncCleanupOptions();
       applyCleanupToRaw();
@@ -1623,11 +1799,15 @@ function bindEvents() {
     }
   });
 
-  els.bookTitleInput.addEventListener('input', () => {
-    if (state.viewMode === 'combined' && state.combinedOverrideText === null) {
-      renderResult();
-    }
-  });
+  for (const metaInput of [els.bookTitleInput, els.bookPageInput, els.readingNoteInput]) {
+    metaInput.addEventListener('input', () => {
+      if (state.viewMode === 'combined' && state.combinedOverrideText === null) {
+        renderResult();
+      } else {
+        persistCurrentDraft();
+      }
+    });
+  }
 
   els.resultTextarea.addEventListener('input', () => {
     const val = els.resultTextarea.value;
@@ -1638,6 +1818,7 @@ function bindEvents() {
       state.combinedOverrideText = val;
     }
     updateStats(val);
+    persistCurrentDraft();
   });
 
   // Share, Citation Copy, Plain Copy & Download
@@ -1660,7 +1841,14 @@ function bindEvents() {
     const text = els.resultTextarea.value.trim();
     if (!text) return;
     const title = els.bookTitleInput.value.trim();
-    const formatted = title ? `“${text}”\n— 『${title}』` : `“${text}”`;
+    const pageRef = els.bookPageInput.value.trim();
+    const note = els.readingNoteInput.value.trim();
+    let cite = '';
+    if (title && pageRef) cite = `\n— 『${title}』, ${pageRef}`;
+    else if (title) cite = `\n— 『${title}』`;
+    else if (pageRef) cite = `\n— ${pageRef}`;
+    const noteLine = note ? `\n\n[메모] ${note}` : '';
+    const formatted = `“${text}”${cite}${noteLine}`;
     await copyToClipboard(formatted);
     showToast('출처 포함 인용구 형식으로 복사했습니다.', 'success');
   });
@@ -1683,23 +1871,34 @@ function bindEvents() {
   els.downloadTxtBtn.addEventListener('click', () => {
     const content = els.resultTextarea.value;
     if (!content.trim()) return;
-    downloadTextFile(content, makeExportFilename('txt'), 'text/plain;charset=utf-8');
+    const note = els.readingNoteInput.value.trim();
+    const full =
+      note && state.viewMode === 'single' ? `${content.trim()}\n\n[독서 메모]\n${note}\n` : content;
+    downloadTextFile(full, makeExportFilename('txt'), 'text/plain;charset=utf-8');
     showToast('.txt 파일로 저장했습니다.', 'success');
   });
 
+  els.printPdfBtn.addEventListener('click', openPrintablePdfNote);
+
   els.downloadMdBtn.addEventListener('click', () => {
     let content;
+    const pageRef = els.bookPageInput.value.trim();
+    const note = els.readingNoteInput.value.trim();
     if (state.viewMode === 'combined' && state.combinedOverrideText === null) {
       content = buildCombinedDocument(state.pages, {
         separator: els.separatorSelect.value,
         bookTitle: els.bookTitleInput.value,
+        pageRef,
+        readingNote: note,
         format: 'md',
       });
     } else {
       const page = getActivePage();
       const title = els.bookTitleInput.value.trim() || (state.viewMode === 'combined' ? '책 텍스트 추출 기록' : page?.name || '책 텍스트 추출');
+      const heading = pageRef ? `# ${title} (${pageRef})` : `# ${title}`;
       const rawBody = els.resultTextarea.value.trim();
-      content = rawBody.startsWith('# ') ? `${rawBody}\n` : `# ${title}\n\n${rawBody}\n`;
+      const noteBlock = note ? `\n\n### 독서 메모\n\n${note}` : '';
+      content = rawBody.startsWith('# ') ? `${rawBody}${noteBlock}\n` : `${heading}\n\n${rawBody}${noteBlock}\n`;
     }
     if (!content.trim()) return;
     downloadTextFile(content, makeExportFilename('md'), 'text/markdown;charset=utf-8');
@@ -1778,6 +1977,17 @@ function init() {
 
   bindEvents();
   renderAll();
+
+  // Restore last auto-saved text draft if user reloaded mid-work
+  const draft = loadDraft();
+  if (draft && state.pages.length === 0) {
+    els.bookTitleInput.value = draft.title || '';
+    els.bookPageInput.value = draft.pageRef || '';
+    els.readingNoteInput.value = draft.note || '';
+    els.resultTextarea.value = draft.text;
+    updateStats(draft.text);
+    showToast('이전 작업 텍스트를 자동 복구했습니다.');
+  }
 }
 
 init();

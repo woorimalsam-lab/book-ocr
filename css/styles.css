@@ -1038,18 +1038,56 @@ body {
   flex-wrap: wrap;
 }
 
-.book-meta-bar {
+.book-meta-wrap {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
 }
 
-.book-meta-bar .input-compact {
+.book-meta-row {
+  display: flex;
+  gap: 6px;
+}
+
+.book-meta-row .input-compact {
   flex: 1;
   min-width: 0;
+}
+
+.book-meta-row .input-page-ref {
+  flex: 0 0 82px;
+  text-align: center;
+}
+
+.input-note {
+  width: 100%;
+  font-size: 12.5px;
+  background: var(--surface-alt);
+}
+
+.library-item-note {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.modal-footer-wrap {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.library-io-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .accuracy-banner {

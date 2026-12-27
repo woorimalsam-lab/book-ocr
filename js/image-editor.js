@@ -293,8 +293,14 @@ export class BookImageEditor {
     this.dragMode = null;
     this.dragStart = null;
     this.initialCrop = null;
+    this.showOcrBoxes = false;
 
     this._bindEvents();
+  }
+
+  setShowOcrBoxes(enabled) {
+    this.showOcrBoxes = Boolean(enabled);
+    this.render();
   }
 
   _bindEvents() {
@@ -388,7 +394,44 @@ export class BookImageEditor {
     ctx.drawImage(this.baseCanvas, drawX, drawY, drawW, drawH);
     ctx.restore();
 
+    if (this.showOcrBoxes && Array.isArray(this.page.ocrBoxes) && this.page.ocrBoxes.length > 0) {
+      this._drawOcrBoxes(ctx);
+    }
+
     this._drawCropOverlay(ctx);
+  }
+
+  _drawOcrBoxes(ctx) {
+    const crop = this.page.ocrCrop || this.page.crop || createDefaultCrop();
+    const { x: ix, y: iy, w: iw, h: ih } = this.imageRect;
+    const baseX = ix + crop.x * iw;
+    const baseY = iy + crop.y * ih;
+    const baseW = crop.w * iw;
+    const baseH = crop.h * ih;
+
+    ctx.save();
+    for (const b of this.page.ocrBoxes) {
+      const rx = baseX + b.x * baseW;
+      const ry = baseY + b.y * baseH;
+      const rw = b.w * baseW;
+      const rh = b.h * baseH;
+      const conf = typeof b.confidence === 'number' ? b.confidence : 90;
+
+      if (conf >= 85) {
+        ctx.fillStyle = 'rgba(37, 115, 80, 0.14)';
+        ctx.strokeStyle = 'rgba(37, 115, 80, 0.78)';
+      } else if (conf >= 65) {
+        ctx.fillStyle = 'rgba(217, 130, 43, 0.18)';
+        ctx.strokeStyle = 'rgba(217, 130, 43, 0.85)';
+      } else {
+        ctx.fillStyle = 'rgba(198, 61, 61, 0.20)';
+        ctx.strokeStyle = 'rgba(198, 61, 61, 0.90)';
+      }
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+    }
+    ctx.restore();
   }
 
   _getCropBoxPixels() {
@@ -612,6 +655,96 @@ export class BookImageEditor {
     this.initialCrop = null;
     this.render();
   }
+}
+
+/**
+ * Automatically detect the text-bearing book page region to trim desk/table margins.
+ * Uses local contrast/edge density projection on a downscaled canvas (fast on mobile).
+ */
+export function detectAutoCrop(page) {
+  const img = page?.imgElement;
+  if (!img) return createDefaultCrop();
+
+  const totalDegrees = (page.rotation || 0) + (page.fineAngle || 0);
+  const naturalW = img.naturalWidth || img.width;
+  const naturalH = img.naturalHeight || img.height;
+  const rotDims = getRotatedDimensions(naturalW, naturalH, totalDegrees);
+
+  const maxSide = 360;
+  const scale = Math.min(1, maxSide / Math.max(rotDims.width, rotDims.height));
+  const w = Math.max(40, Math.round(rotDims.width * scale));
+  const h = Math.max(40, Math.round(rotDims.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  drawRotatedImage(ctx, img, w, h, totalDegrees);
+
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    gray[p] = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+  }
+
+  // Compute local background so dark text ink stands out even under shadows
+  const bg = computeLocalBackground(gray, w, h, Math.max(8, Math.round(Math.min(w, h) * 0.04)));
+
+  // Project horizontal edge-rich ink pixels onto rows and columns (ignoring 3% outer frame)
+  const marginX = Math.max(2, Math.floor(w * 0.03));
+  const marginY = Math.max(2, Math.floor(h * 0.03));
+  const rowScore = new Float32Array(h);
+  const colScore = new Float32Array(w);
+
+  for (let y = marginY; y < h - marginY; y++) {
+    const rowIdx = y * w;
+    for (let x = marginX; x < w - marginX; x++) {
+      const p = rowIdx + x;
+      const ratio = gray[p] / Math.max(24, bg[p]);
+      const gradX = Math.abs(gray[p] - gray[p - 1]);
+      // Text pixels are distinctly darker than their local paper neighborhood AND have sharp local contrast
+      if (ratio < 0.84 && gradX > 14) {
+        rowScore[y] += 1;
+        colScore[x] += 1;
+      }
+    }
+  }
+
+  const rowThresh = Math.max(2, w * 0.012);
+  const colThresh = Math.max(2, h * 0.012);
+
+  let top = marginY;
+  let bottom = h - marginY - 1;
+  let left = marginX;
+  let right = w - marginX - 1;
+
+  while (top < bottom && rowScore[top] < rowThresh) top++;
+  while (bottom > top && rowScore[bottom] < rowThresh) bottom--;
+  while (left < right && colScore[left] < colThresh) left++;
+  while (right > left && colScore[right] < colThresh) right--;
+
+  // Add comfortable breathing padding around detected text block
+  const padX = Math.round(w * 0.045);
+  const padY = Math.round(h * 0.04);
+  left = Math.max(0, left - padX);
+  right = Math.min(w - 1, right + padX);
+  top = Math.max(0, top - padY);
+  bottom = Math.min(h - 1, bottom + padY);
+
+  const cropW = (right - left) / w;
+  const cropH = (bottom - top) / h;
+
+  // Guard against false tiny crops on blank/unusual images
+  if (cropW < 0.22 || cropH < 0.16) {
+    return createDefaultCrop();
+  }
+
+  return {
+    x: Math.max(0, left / w),
+    y: Math.max(0, top / h),
+    w: Math.min(1, cropW),
+    h: Math.min(1, cropH),
+  };
 }
 
 /**

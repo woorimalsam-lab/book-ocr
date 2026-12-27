@@ -23,6 +23,7 @@ export function cleanBookText(rawText, options = {}) {
     mergeParagraphs = true,
     removePageNumbers = true,
     fixSpacing = true,
+    splitSentences = false,
   } = options;
 
   if (!rawText) return '';
@@ -124,10 +125,23 @@ export function cleanBookText(rawText, options = {}) {
 
   flushBuffer();
 
-  return paragraphs
+  let result = paragraphs
     .map((p) => (fixSpacing ? normalizeLineSpacing(p) : p))
     .join('\n\n')
     .trim();
+
+  if (splitSentences && result) {
+    result = result
+      .split('\n\n')
+      .map((para) =>
+        para
+          .replace(/([.!?…][”’"']?)\s+(?=[가-힣a-zA-Z0-9“‘"'])/g, '$1\n')
+          .trim()
+      )
+      .join('\n\n');
+  }
+
+  return result;
 }
 
 /**
@@ -155,6 +169,8 @@ function normalizeLineSpacing(text) {
   out = out.replace(/(\.)([가-힣a-zA-Z“‘"'])/g, '$1 $2');
   // Restore ellipses without spaces
   out = out.replace(/\.\s+\.\s+\./g, '...');
+  // Pair balanced straight double quotes into Korean typographic quotes (“...”)
+  out = out.replace(/"([^"\n]{2,})"/g, '“$1”');
 
   return out;
 }
@@ -162,7 +178,10 @@ function normalizeLineSpacing(text) {
 /**
  * Merge extracted text across multiple pages using the selected separator format.
  */
-export function buildCombinedDocument(pages, { separator = 'heading', bookTitle = '', format = 'txt' } = {}) {
+export function buildCombinedDocument(
+  pages,
+  { separator = 'heading', bookTitle = '', pageRef = '', readingNote = '', format = 'txt' } = {}
+) {
   const readyPages = pages.filter((p) => (p.text || '').trim().length > 0);
   if (readyPages.length === 0) return '';
 
@@ -182,18 +201,29 @@ export function buildCombinedDocument(pages, { separator = 'heading', bookTitle 
   });
 
   const joined = chunks.join('\n\n');
+  const cleanPageRef = (pageRef || '').trim();
+  const cleanNote = (readingNote || '').trim();
 
   if (format === 'md') {
     const title = bookTitle.trim() || '책 텍스트 추출 기록';
     const dateStr = new Date().toISOString().slice(0, 10);
-    return `# ${title}\n\n> 추출 날짜: ${dateStr} · 총 ${readyPages.length}페이지\n\n${joined}\n`;
+    const metaParts = [`추출 날짜: ${dateStr}`, `총 ${readyPages.length}페이지`];
+    if (cleanPageRef) metaParts.push(`쪽: ${cleanPageRef}`);
+    const noteSection = cleanNote ? `\n\n### 독서 메모\n\n${cleanNote}` : '';
+    return `# ${title}\n\n> ${metaParts.join(' · ')}\n\n${joined}${noteSection}\n`;
   }
 
+  const headerParts = [];
   if (bookTitle.trim()) {
-    return `${bookTitle.trim()}\n${'='.repeat(Math.min(40, bookTitle.trim().length * 2))}\n\n${joined}\n`;
+    const titleLine = cleanPageRef ? `${bookTitle.trim()} (${cleanPageRef})` : bookTitle.trim();
+    headerParts.push(`${titleLine}\n${'='.repeat(Math.min(40, titleLine.length * 2))}`);
+  } else if (cleanPageRef) {
+    headerParts.push(`[${cleanPageRef}]`);
   }
-
-  return `${joined}\n`;
+  const noteBlock = cleanNote ? `\n\n[독서 메모]\n${cleanNote}` : '';
+  return headerParts.length > 0
+    ? `${headerParts.join('\n')}\n\n${joined}${noteBlock}\n`
+    : `${joined}${noteBlock}\n`;
 }
 
 /**

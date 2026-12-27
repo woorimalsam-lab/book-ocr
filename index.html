@@ -256,15 +256,22 @@
           <div class="tool-group">
             <span class="tool-label">빠른 자르기</span>
             <div class="tool-row">
+              <button type="button" class="btn btn-soft btn-xs" id="autoCropBtn" disabled title="책 여백을 자동으로 감지해 글자 영역만 자릅니다">
+                자동 자르기
+              </button>
               <button type="button" class="btn btn-ghost btn-xs" id="cropFullBtn" disabled>전체</button>
               <button type="button" class="btn btn-ghost btn-xs" id="cropLeftBtn" disabled>왼쪽 반</button>
               <button type="button" class="btn btn-ghost btn-xs" id="cropRightBtn" disabled>오른쪽 반</button>
               <button type="button" class="btn btn-soft btn-xs" id="splitSpreadBtn" disabled title="현재 사진을 왼쪽·오른쪽 두 페이지로 자동 분할">
-                펼친 책 좌우 분할
+                좌우 분할
               </button>
               <label class="chip-check" title="심하게 휘어진 책 페이지를 AI로 평평하게 편 뒤 인식합니다 (최초 1회 31MB 추가 다운로드)">
                 <input type="checkbox" id="optUnwarpPage" />
                 <span>굴곡 펴기</span>
+              </label>
+              <label class="chip-check" title="추출된 글자 영역과 신뢰도를 사진 위에 색상 박스로 표시합니다">
+                <input type="checkbox" id="optShowBoxes" />
+                <span>인식 박스</span>
               </label>
             </div>
           </div>
@@ -346,6 +353,10 @@
               <input type="checkbox" id="optFixSpacing" checked />
               <span>띄어쓰기 보정</span>
             </label>
+            <label class="chip-check" title="마침표·물음표·느낌표마다 한 줄씩 내려 읽기 쉽게 정리합니다">
+              <input type="checkbox" id="optSplitSentences" />
+              <span>문장 줄바꿈</span>
+            </label>
           </div>
           <div class="cleanup-actions">
             <button type="button" class="btn-link" id="undoTextBtn" disabled title="방금 전 수정 되돌리기">되돌리기</button>
@@ -358,19 +369,34 @@
           </div>
         </div>
 
-        <!-- Book Metadata Bar -->
-        <div class="book-meta-bar" id="bookMetaBar">
+        <!-- Book Metadata & Reading Note Bar -->
+        <div class="book-meta-wrap" id="bookMetaBar">
+          <div class="book-meta-row">
+            <input
+              type="text"
+              id="bookTitleInput"
+              class="input-compact"
+              placeholder="책 제목 (선택 — 서재·인용·파일명)"
+            />
+            <input
+              type="text"
+              id="bookPageInput"
+              class="input-compact input-page-ref"
+              placeholder="p.42"
+              title="쪽 번호 (예: p.42 또는 42~43쪽)"
+            />
+            <select id="separatorSelect" class="select-compact hidden" aria-label="페이지 구분 방식">
+              <option value="heading" selected>페이지 번호 표시</option>
+              <option value="divider">구분선 (---)</option>
+              <option value="blank">빈 줄로 자연스럽게 잇기</option>
+            </select>
+          </div>
           <input
             type="text"
-            id="bookTitleInput"
-            class="input-compact"
-            placeholder="책 제목 (선택 — 서재 저장·인용·파일명에 사용)"
+            id="readingNoteInput"
+            class="input-compact input-note"
+            placeholder="내 한 줄 메모·감상 (선택 — 서재 저장 및 내보내기에 함께 기록)"
           />
-          <select id="separatorSelect" class="select-compact hidden" aria-label="페이지 구분 방식">
-            <option value="heading" selected>페이지 번호 표시</option>
-            <option value="divider">구분선 (---)</option>
-            <option value="blank">빈 줄로 자연스럽게 잇기</option>
-          </select>
         </div>
 
         <!-- Low-Confidence Smart Guidance Banner -->
@@ -406,6 +432,7 @@
             </button>
             <button type="button" class="btn btn-secondary btn-sm" id="copyTextBtn" disabled>복사</button>
             <button type="button" class="btn btn-secondary btn-sm" id="downloadTxtBtn" disabled>.txt</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="printPdfBtn" disabled title="깔끔한 독서 노트 형식으로 인쇄 또는 PDF 저장">PDF</button>
             <button type="button" class="btn btn-primary btn-sm" id="downloadMdBtn" disabled>.md</button>
           </div>
         </div>
@@ -459,9 +486,14 @@
         />
         <div class="library-list" id="libraryList"></div>
       </div>
-      <div class="modal-footer">
-        <span class="meta-text">현재 브라우저에 자동 보관됩니다</span>
-        <button type="button" class="btn btn-primary" id="doneLibraryBtn">닫기</button>
+      <div class="modal-footer modal-footer-wrap">
+        <div class="library-io-actions">
+          <input type="file" id="importLibraryInput" accept="application/json,.json" hidden />
+          <button type="button" class="btn btn-ghost btn-xs" id="exportLibraryJsonBtn" title="서재 전체를 JSON 파일로 백업">백업 (.json)</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="importLibraryJsonBtn" title="다른 기기에서 백업한 JSON 파일 불러오기">복원 (.json)</button>
+          <button type="button" class="btn btn-soft btn-xs" id="exportLibraryMdBtn" title="서재 전체를 하나의 Markdown 파일로 저장">전체 합본 (.md)</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="doneLibraryBtn">닫기</button>
       </div>
     </div>
   </div>

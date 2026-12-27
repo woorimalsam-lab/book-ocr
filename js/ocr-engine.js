@@ -202,12 +202,35 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
   const rawConf = typeof result?.confidence === 'number' ? result.confidence : 0;
   const confidence = rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf);
 
+  // Extract normalized bounding boxes for visual canvas overlay
+  const pad = 28;
+  const innerW = Math.max(1, (canvas?.width || 1) - pad * 2);
+  const innerH = Math.max(1, (canvas?.height || 1) - pad * 2);
+  const boxes = [];
+  for (const lineItems of result?.lines || []) {
+    for (const item of lineItems || []) {
+      if (!item?.box) continue;
+      const itemConf = typeof item.confidence === 'number'
+        ? (item.confidence <= 1 ? Math.round(item.confidence * 100) : Math.round(item.confidence))
+        : confidence;
+      boxes.push({
+        x: Math.max(0, Math.min(1, ((item.box.x ?? 0) - pad) / innerW)),
+        y: Math.max(0, Math.min(1, ((item.box.y ?? 0) - pad) / innerH)),
+        w: Math.max(0, Math.min(1, (item.box.width ?? 0) / innerW)),
+        h: Math.max(0, Math.min(1, (item.box.height ?? 0) / innerH)),
+        text: item.text || '',
+        confidence: itemConf,
+      });
+    }
+  }
+
   if (onProgress) onProgress({ percent: 100, label: '인식 완료' });
 
   return {
     text,
     confidence: Math.max(0, Math.min(100, confidence)),
     engine: 'paddle',
+    boxes,
   };
 }
 
@@ -426,6 +449,7 @@ export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
     text: rawText,
     confidence: Math.round(result?.data?.confidence || 0),
     engine: 'tesseract',
+    boxes: [],
   };
 }
 
