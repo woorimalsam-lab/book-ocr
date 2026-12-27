@@ -1,0 +1,20 @@
+{
+  "name": "책갈피 OCR — 책 사진 글자 추출",
+  "short_name": "책갈피 OCR",
+  "description": "컴퓨터, 아이패드, 핸드폰에서 책 사진을 찍어 올리면 글자를 추출하고 문단을 정리해 주는 웹 앱",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f2eb",
+  "theme_color": "#c25934",
+  "orientation": "any",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

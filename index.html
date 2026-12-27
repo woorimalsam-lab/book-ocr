@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#c25934" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="책갈피 OCR" />
+  <title>책갈피 OCR — 책 사진 글자 추출 스튜디오</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@400;500;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            <path d="M9 7h6" />
+            <path d="M9 11h6" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">책갈피 OCR</h1>
+          <p class="brand-sub">책 사진 글자 추출 · 문단 정리 · 서재 보관</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="segmented" role="group" aria-label="OCR 엔진 모드">
+          <button type="button" class="seg-btn active" data-engine="tesseract" id="engineTesseractBtn">
+            무료 OCR
+          </button>
+          <button type="button" class="seg-btn" data-engine="gemini" id="engineGeminiBtn">
+            <span class="api-dot" id="apiStatusDot" title="API 키 미설정"></span>
+            AI 고정밀
+          </button>
+        </div>
+
+        <label class="lang-select-wrap" id="langSelectWrap" title="무료 OCR 인식 언어">
+          <span class="sr-only">인식 언어</span>
+          <select id="ocrLangSelect" class="select-compact">
+            <option value="kor" selected>한국어 (추천)</option>
+            <option value="kor+eng">한국어 + 영어</option>
+            <option value="eng">영어</option>
+            <option value="jpn">일본어</option>
+          </select>
+        </label>
+
+        <button type="button" class="btn btn-ghost btn-sm" id="openLibraryBtn" title="저장된 책 발췌 서재">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+          </svg>
+          <span class="hide-xs">내 서재</span>
+          <span class="pill-mini" id="libraryCountBadge">0</span>
+        </button>
+
+        <button type="button" class="btn btn-ghost btn-sm" id="openConnectBtn" title="아이패드·핸드폰 QR 접속">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2" />
+            <line x1="12" y1="18" x2="12.01" y2="18" />
+          </svg>
+          <span class="hide-xs">기기 접속</span>
+        </button>
+
+        <button type="button" class="btn btn-ghost btn-sm" id="openSettingsBtn" title="Gemini API 설정">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span class="hide-xs">API 설정</span>
+        </button>
+
+        <button type="button" class="btn btn-icon" id="themeToggleBtn" title="다크/라이트 모드 전환" aria-label="테마 전환">
+          <svg class="icon" id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="icon hidden" id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Workspace -->
+    <main class="workspace" id="workspace" data-mobile-tab="queue">
+      <!-- Left Column: Multi-Page Queue -->
+      <aside class="panel queue-panel" data-panel="queue">
+        <div class="panel-header">
+          <div class="panel-title-row">
+            <h2>페이지 목록</h2>
+            <span class="badge" id="pageCountBadge">0장</span>
+          </div>
+          <button type="button" class="btn-link" id="clearAllBtn" disabled>전체 비우기</button>
+        </div>
+
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="책 사진 추가하기">
+          <input type="file" id="fileInput" accept="image/*" multiple hidden />
+          <input type="file" id="mobileCameraInput" accept="image/*" capture="environment" hidden />
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+          </div>
+          <p class="dropzone-main">책 사진 올리기 (여러 장 가능)</p>
+          <p class="dropzone-hint">드래그 앤 드롭 · 클릭 · Ctrl+V 붙여넣기</p>
+          <div class="dropzone-actions">
+            <button type="button" class="btn btn-secondary btn-xs" id="uploadTriggerBtn">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+              파일 선택
+            </button>
+            <button type="button" class="btn btn-primary btn-xs" id="cameraTriggerBtn">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+              카메라 촬영
+            </button>
+          </div>
+        </div>
+
+        <div class="page-list" id="pageList" aria-label="업로드된 책 페이지 목록">
+          <div class="queue-empty" id="queueEmpty">
+            <p>아직 올라온 페이지가 없습니다.</p>
+            <button type="button" class="btn btn-soft btn-sm" id="loadSampleBtn">
+              샘플 책 사진 2장으로 체험하기
+            </button>
+          </div>
+        </div>
+
+        <div class="queue-footer">
+          <div class="progress-wrap hidden" id="batchProgressWrap">
+            <div class="progress-meta">
+              <span id="batchProgressLabel">준비 중...</span>
+              <span id="batchProgressPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar" id="batchProgressBar" style="width: 0%"></div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-full" id="extractAllBtn" disabled>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="4 7 4 4 20 4 20 7" />
+              <line x1="9" y1="20" x2="15" y2="20" />
+              <line x1="12" y1="4" x2="12" y2="20" />
+            </svg>
+            전체 페이지 글자 추출
+          </button>
+        </div>
+      </aside>
+
+      <!-- Center Column: Image Editor & Cropper -->
+      <section class="panel editor-panel" data-panel="editor">
+        <div class="panel-header">
+          <div class="panel-title-row">
+            <h2>사진 편집 · 자르기</h2>
+            <span class="meta-text" id="activePageMeta">페이지를 선택하세요</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="extractCurrentBtn" disabled>
+            이 페이지 추출
+          </button>
+        </div>
+
+        <div class="canvas-stage" id="canvasStage">
+          <canvas id="editorCanvas"></canvas>
+
+          <!-- Floating Crop Coverage Badge -->
+          <div class="stage-badge hidden" id="cropReadoutBadge">전체 영역</div>
+
+          <!-- Animated OCR Scan Beam Overlay -->
+          <div class="scan-overlay hidden" id="scanOverlay" aria-hidden="true">
+            <div class="scan-beam"></div>
+            <div class="scan-pill" id="scanOverlayLabel">글자 인식 중...</div>
+          </div>
+
+          <div class="editor-empty" id="editorEmpty">
+            <div class="empty-illustration" aria-hidden="true">
+              <svg viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="10" width="44" height="36" rx="5" />
+                <path d="M28 10v36" />
+                <path d="M13 19h9M13 25h9M13 31h6M34 19h9M34 25h9M34 31h7" />
+                <path d="M20 6h16" stroke-dasharray="2 3" />
+              </svg>
+            </div>
+            <h3>책 사진을 올리면 바로 다듬고 추출할 수 있어요</h3>
+            <p>
+              필요한 글자 영역만 손쉽게 잘라내고, 펼친 책 사진은 왼쪽·오른쪽 두 페이지로
+              한 번에 나눌 수 있습니다.
+            </p>
+            <div class="step-strip" aria-hidden="true">
+              <span class="step-chip"><strong>1</strong> 사진 촬영·업로드</span>
+              <span class="step-arrow">→</span>
+              <span class="step-chip"><strong>2</strong> 자르기·선명화</span>
+              <span class="step-arrow">→</span>
+              <span class="step-chip"><strong>3</strong> 문단 정리·보관</span>
+            </div>
+            <div class="empty-cta-row">
+              <button type="button" class="btn btn-primary" id="heroUploadBtn">책 사진 선택하기</button>
+              <button type="button" class="btn btn-soft" id="heroSampleBtn">샘플 책 사진으로 체험</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="editor-toolbar" id="editorToolbar">
+          <div class="tool-group">
+            <span class="tool-label">회전·기울기</span>
+            <div class="tool-row">
+              <button type="button" class="btn btn-ghost btn-xs" id="rotateLeftBtn" disabled title="왼쪽 90도 회전">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <polyline points="3 3 3 8 8 8" />
+                </svg>
+                90°
+              </button>
+              <button type="button" class="btn btn-ghost btn-xs" id="rotateRightBtn" disabled title="오른쪽 90도 회전">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                  <polyline points="21 3 21 8 16 8" />
+                </svg>
+                90°
+              </button>
+              <input type="range" id="fineAngleSlider" min="-15" max="15" step="0.5" value="0" disabled aria-label="미세 기울기 보정" />
+              <span class="slider-readout" id="fineAngleValue">0°</span>
+              <button type="button" class="btn-link" id="resetAngleBtn" disabled>초기화</button>
+            </div>
+          </div>
+
+          <div class="tool-group">
+            <span class="tool-label">빠른 자르기</span>
+            <div class="tool-row">
+              <button type="button" class="btn btn-ghost btn-xs" id="cropFullBtn" disabled>전체</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="cropLeftBtn" disabled>왼쪽 반</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="cropRightBtn" disabled>오른쪽 반</button>
+              <button type="button" class="btn btn-soft btn-xs" id="splitSpreadBtn" disabled title="현재 사진을 왼쪽·오른쪽 두 페이지로 자동 분할">
+                펼친 책 좌우 분할
+              </button>
+            </div>
+          </div>
+
+          <div class="tool-group">
+            <span class="tool-label">화질·밝기</span>
+            <div class="tool-row">
+              <div class="segmented segmented-xs" role="group" aria-label="이미지 필터">
+                <button type="button" class="seg-btn" data-filter="original" disabled>원본</button>
+                <button type="button" class="seg-btn active" data-filter="enhance" disabled>선명화</button>
+                <button type="button" class="seg-btn" data-filter="high-contrast" disabled>고대비</button>
+              </div>
+              <input type="range" id="brightnessSlider" min="-30" max="30" step="2" value="0" disabled title="밝기 미세 조절" aria-label="밝기 조절" />
+              <span class="slider-readout" id="brightnessValue">0</span>
+              <button type="button" class="btn-link" id="applySettingsAllBtn" disabled title="현재 필터·밝기·크롭을 모든 페이지에 일괄 적용">
+                전체 적용
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Extracted Text & Cleanup -->
+      <section class="panel result-panel" data-panel="result">
+        <div class="panel-header">
+          <div class="tabs" role="tablist">
+            <button type="button" class="tab-btn active" id="tabSingleBtn" role="tab" aria-selected="true">
+              현재 페이지
+            </button>
+            <button type="button" class="tab-btn" id="tabCombinedBtn" role="tab" aria-selected="false">
+              전체 합쳐보기 <span class="tab-count" id="extractedCountBadge">0</span>
+            </button>
+          </div>
+
+          <div class="result-header-actions">
+            <button type="button" class="btn btn-icon btn-xs" id="ttsBtn" disabled title="음성으로 읽어주기 (오타 검수용)" aria-label="음성 읽기">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            </button>
+            <button type="button" class="btn btn-icon btn-xs" id="toggleFindBtn" title="찾기 및 바꾸기" aria-label="찾기 및 바꾸기">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </button>
+            <button type="button" class="btn btn-soft btn-xs" id="aiProofreadBtn" title="Gemini API로 오타 교정 및 문단 다듬기">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z" />
+              </svg>
+              AI 교정
+            </button>
+          </div>
+        </div>
+
+        <!-- Inline Find & Replace Bar -->
+        <div class="find-bar hidden" id="findReplaceBar">
+          <input type="text" id="findInput" class="input-compact" placeholder="찾을 글자" />
+          <input type="text" id="replaceInput" class="input-compact" placeholder="바꿀 글자" />
+          <span class="meta-text find-count" id="findCountBadge">0건</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="replaceAllBtn">모두 바꾸기</button>
+          <button type="button" class="btn btn-icon btn-xs" id="closeFindBtn" aria-label="찾기 닫기">✕</button>
+        </div>
+
+        <!-- Text Cleanup & Reading Typography Bar -->
+        <div class="cleanup-bar">
+          <div class="cleanup-toggles" id="cleanupToggles">
+            <label class="chip-check">
+              <input type="checkbox" id="optMergeParagraphs" checked />
+              <span>문단 정리</span>
+            </label>
+            <label class="chip-check">
+              <input type="checkbox" id="optRemovePageNum" checked />
+              <span>쪽 번호 제거</span>
+            </label>
+            <label class="chip-check">
+              <input type="checkbox" id="optFixSpacing" checked />
+              <span>띄어쓰기 보정</span>
+            </label>
+          </div>
+          <div class="cleanup-actions">
+            <button type="button" class="btn-link" id="undoTextBtn" disabled title="방금 전 수정 되돌리기">되돌리기</button>
+            <button type="button" class="btn-link" id="recleanBtn" disabled>재정리</button>
+            <button type="button" class="btn-link" id="toggleRawBtn" disabled>원본 보기</button>
+            <span class="v-divider" aria-hidden="true"></span>
+            <button type="button" class="btn-link typo-btn" id="fontFamilyBtn" title="고딕/명조 서체 전환">명조</button>
+            <button type="button" class="btn-link typo-btn" id="fontDecBtn" title="글자 작게">가-</button>
+            <button type="button" class="btn-link typo-btn" id="fontIncBtn" title="글자 크게">가+</button>
+          </div>
+        </div>
+
+        <!-- Book Metadata Bar -->
+        <div class="book-meta-bar" id="bookMetaBar">
+          <input
+            type="text"
+            id="bookTitleInput"
+            class="input-compact"
+            placeholder="책 제목 (선택 — 서재 저장·인용·파일명에 사용)"
+          />
+          <select id="separatorSelect" class="select-compact hidden" aria-label="페이지 구분 방식">
+            <option value="heading" selected>페이지 번호 표시</option>
+            <option value="divider">구분선 (---)</option>
+            <option value="blank">빈 줄로 자연스럽게 잇기</option>
+          </select>
+        </div>
+
+        <!-- Low-Confidence Smart Guidance Banner -->
+        <div class="accuracy-banner hidden" id="accuracyHintBanner">
+          <div class="accuracy-banner-text" id="accuracyHintText">
+            인식률이 낮습니다. 글자 영역만 자르거나 AI 고정밀 모드를 사용해 보세요.
+          </div>
+          <div class="accuracy-banner-actions">
+            <button type="button" class="btn btn-secondary btn-xs" id="hintCropBtn">영역 자르기</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="hintRetryContrastBtn">고대비 재추출</button>
+            <button type="button" class="btn btn-primary btn-xs" id="hintSwitchGeminiBtn">AI 고정밀 전환</button>
+          </div>
+        </div>
+
+        <div class="result-editor-wrap">
+          <textarea
+            id="resultTextarea"
+            class="result-textarea"
+            spellcheck="false"
+            placeholder="사진을 올리고 ‘글자 추출’을 누르면 추출된 문장이 여기에 표시됩니다.&#10;&#10;• 추출된 글자는 자유롭게 수정하거나 음성으로 들어볼 수 있습니다.&#10;• 마음에 드는 구절은 ‘서재 저장’으로 브라우저에 보관해 두세요."
+          ></textarea>
+        </div>
+
+        <div class="result-footer">
+          <div class="stats-bar" id="textStats">0자 · 공백 제외 0자 · 0문단</div>
+          <div class="export-actions">
+            <button type="button" class="btn btn-soft btn-sm" id="saveToLibraryBtn" disabled title="내 서재에 기록 보관">
+              서재 저장
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="shareTextBtn" disabled>공유</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="copyQuoteBtn" disabled title="책 제목 출처와 함께 인용구 복사">
+              인용 복사
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="copyTextBtn" disabled>복사</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="downloadTxtBtn" disabled>.txt</button>
+            <button type="button" class="btn btn-primary btn-sm" id="downloadMdBtn" disabled>.md</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Tab Bar (Smartphones) -->
+    <nav class="mobile-nav" id="mobileNav" aria-label="모바일 화면 전환">
+      <button type="button" class="mobile-nav-btn active" data-mobile-target="queue" id="mobTabQueue">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="4" width="14" height="16" rx="2" />
+          <path d="M7 20h12a2 2 0 0 0 2-2V8" />
+        </svg>
+        <span>페이지 <em class="mob-badge" id="mobPageCount">0</em></span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-target="editor" id="mobTabEditor">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M6.13 1L6 16a2 2 0 0 0 2 2h15" />
+          <path d="M1 6.13L16 6a2 2 0 0 1 2 2v15" />
+        </svg>
+        <span>편집·자르기</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-mobile-target="result" id="mobTabResult">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="13" y2="17" />
+        </svg>
+        <span>추출 결과 <em class="mob-badge" id="mobResultCount">0</em></span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Reading Library Modal -->
+  <div class="modal-backdrop hidden" id="libraryModal" role="dialog" aria-modal="true" aria-labelledby="libraryModalTitle">
+    <div class="modal-card modal-library">
+      <div class="modal-header">
+        <div class="panel-title-row">
+          <h3 id="libraryModalTitle">내 서재 (저장된 발췌 기록)</h3>
+          <span class="badge" id="libraryModalCount">0권</span>
+        </div>
+        <button type="button" class="btn btn-icon btn-sm" id="closeLibraryBtn" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body library-body">
+        <input
+          type="search"
+          id="librarySearchInput"
+          class="input-full"
+          placeholder="책 제목이나 문장으로 검색..."
+        />
+        <div class="library-list" id="libraryList"></div>
+      </div>
+      <div class="modal-footer">
+        <span class="meta-text">현재 브라우저에 자동 보관됩니다</span>
+        <button type="button" class="btn btn-primary" id="doneLibraryBtn">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Multi-Device Connect & QR Modal -->
+  <div class="modal-backdrop hidden" id="connectModal" role="dialog" aria-modal="true" aria-labelledby="connectModalTitle">
+    <div class="modal-card modal-connect">
+      <div class="modal-header">
+        <h3 id="connectModalTitle">컴퓨터 · 아이패드 · 핸드폰에서 사용하기</h3>
+        <button type="button" class="btn btn-icon btn-sm" id="closeConnectBtn" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="connect-hero">
+          <div class="qr-box" id="connectQrBox" aria-label="접속 QR 코드"></div>
+          <div class="connect-hero-text">
+            <h4>1. 카메라로 QR 스캔 (같은 Wi-Fi)</h4>
+            <p class="modal-desc">
+              아이패드나 핸드폰 기본 카메라로 왼쪽 QR 코드를 비추면 별도 입력 없이 바로 열립니다.
+            </p>
+            <div class="url-list" id="lanUrlList">
+              <div class="url-row">
+                <code>불러오는 중...</code>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="connect-section">
+          <h4>2. 앱처럼 설치하기 (홈 화면에 추가)</h4>
+          <ul class="guide-list">
+            <li><strong>iPhone / iPad (Safari)</strong>: <strong>공유(□↑)</strong> → <strong>홈 화면에 추가</strong></li>
+            <li><strong>Android (Chrome)</strong>: 메뉴(⋮) → <strong>홈 화면에 추가 / 앱 설치</strong></li>
+          </ul>
+        </div>
+
+        <div class="connect-section">
+          <h4>3. 밖에서도 언제든 쓰기 (무료 정적 호스팅)</h4>
+          <p class="modal-desc">
+            <code>book-ocr</code> 폴더를 <strong>Netlify Drop</strong>, <strong>Cloudflare Pages</strong>,
+            <strong>GitHub Pages</strong>에 올리면 PC를 꺼 두어도 어디서나 접속할 수 있습니다.
+          </p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span class="meta-text">PWA 반응형 웹 지원</span>
+        <button type="button" class="btn btn-primary" id="doneConnectBtn">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gemini API Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="settingsModalTitle">AI 고정밀 모드 (Gemini API) 설정</h3>
+        <button type="button" class="btn btn-icon btn-sm" id="closeSettingsBtn" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          기본 <strong>무료 OCR</strong>은 API 키 없이 바로 사용할 수 있습니다. 책 페이지가 휘었거나 그림자가 많을 때
+          <strong>Gemini API 키</strong>를 입력하면 높은 정확도로 문단·오타까지 깔끔하게 추출합니다.
+        </p>
+
+        <div class="form-field">
+          <label for="geminiApiKeyInput">Gemini API 키</label>
+          <div class="input-with-btn">
+            <input
+              type="password"
+              id="geminiApiKeyInput"
+              class="input-full"
+              placeholder="AIza..."
+              autocomplete="off"
+            />
+            <button type="button" class="btn btn-ghost btn-sm" id="toggleKeyVisibilityBtn">보기</button>
+          </div>
+          <p class="field-hint">
+            키는 이 브라우저(<code>localStorage</code>)에만 저장되며 Google 공식 API 외 다른 곳으로 전송되지 않습니다.
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio에서 키 발급 →</a>
+          </p>
+        </div>
+
+        <div class="form-field">
+          <label for="geminiModelSelect">사용할 Gemini 모델</label>
+          <select id="geminiModelSelect" class="select-full">
+            <option value="gemini-2.5-flash" selected>gemini-2.5-flash (추천 · 빠르고 정확)</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro (최고 정밀도 · 복잡한 레이아웃)</option>
+            <option value="gemini-2.0-flash">gemini-2.0-flash (경량 고속)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" id="clearApiKeyBtn">키 삭제</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-secondary" id="cancelSettingsBtn">취소</button>
+          <button type="button" class="btn btn-primary" id="saveSettingsBtn">저장하기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Camera Capture Modal -->
+  <div class="modal-backdrop hidden" id="cameraModal" role="dialog" aria-modal="true" aria-labelledby="cameraModalTitle">
+    <div class="modal-card modal-camera">
+      <div class="modal-header">
+        <h3 id="cameraModalTitle">카메라로 책 페이지 촬영</h3>
+        <button type="button" class="btn btn-icon btn-sm" id="closeCameraBtn" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="camera-preview-wrap">
+          <video id="cameraVideo" autoplay playsinline muted></video>
+          <div class="camera-guide-frame" aria-hidden="true"></div>
+        </div>
+        <p class="field-hint">글자가 선명하게 보이도록 밝은 곳에서 수평을 맞춰 촬영해 주세요. 여러 장을 연속 촬영할 수 있습니다.</p>
+      </div>
+      <div class="modal-footer">
+        <span class="meta-text" id="cameraShotCount">촬영된 페이지: 0장</span>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-secondary" id="doneCameraBtn">완료</button>
+          <button type="button" class="btn btn-primary" id="capturePhotoBtn">사진 찍기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
