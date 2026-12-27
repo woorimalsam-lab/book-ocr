@@ -338,11 +338,28 @@ async function getOrCreateHanjaService(mod, onProgress) {
   return service;
 }
 
+const ORPHAN_PARTICLE_RE =
+  /(^|\s)(은|는|이|가|을|를|의|와|과|에|에서|으로|로|도|만|부터|까지)(?=\s|[.,!?]|$)/g;
+
 /**
- * Dual-model Korean + Hanja fusion pass:
- * Keeps high-confidence Hangul/English boxes untouched, and resolves low-confidence
- * mixed Hanja+Hangul lines by dual-scoring word/parenthesis/stem+particle segments
- * with both PP-OCRv5 Korean and PP-OCRv6 Small (15,565 Traditional Hanja).
+ * Cleanly extract Hanja text from a parenthesized or inline Hanja recognition result.
+ */
+function extractCleanHanjaRun(text) {
+  const cleaned = String(text || '')
+    .replace(/^[()\[\]「」『』《》〈〉\s]+|[()\[\]「」『』《》〈〉\s]+$/g, '')
+    .trim();
+  const matches = cleaned.match(/[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]+/g);
+  return matches ? matches.join('') : '';
+}
+
+/**
+ * Full-line-preserving Korean + Hanja fusion pass:
+ * 1) Keeps PP-OCRv5 Korean's full-line Hangul & English recognition 100% intact.
+ * 2) Detects empty parentheses "()" where PP-OCRv5 skipped Hanja, crops ONLY the
+ *    parenthesis interior on the canvas, and fills them via PP-OCRv6 Small (15,565 Hanja).
+ * 3) Detects orphaned Korean particles (" 과", " 의", " 은"...) where PP-OCRv5 skipped
+ *    an inline Hanja stem (e.g. "溫故知新의" -> " 의") and splices the verified Hanja stem
+ *    directly before the particle without corrupting any Hangul or English words.
  */
 async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgress) {
   const flatItems = [];
@@ -356,189 +373,209 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
 
   if (flatItems.length === 0) return lines;
 
-  // NOTE: V5_KOREAN_MOBILE_MODEL skips unknown Hanja silently (emitting CTC blanks with
-  // high confidence on surrounding Hangul, e.g. "군자()는" at 0.95 confidence).
-  // Therefore in kor+hanja mode we inspect every line's visual chunks to catch skipped Hanja too.
+  const parenJobs = [];
+  const orphanJobs = [];
+  const fullFallbackItems = [];
+
+  for (const item of flatItems) {
+    const text = (item.text || '').trim();
+    const emptyParenCount = (text.match(/\(\s*\)/g) || []).length;
+
+    const orphanMatches = [];
+    ORPHAN_PARTICLE_RE.lastIndex = 0;
+    let m;
+    while ((m = ORPHAN_PARTICLE_RE.exec(text)) !== null) {
+      const particleStart = m.index + m[1].length;
+      orphanMatches.push({
+        particle: m[2],
+        index: particleStart,
+        relPos: particleStart / Math.max(1, text.length),
+      });
+    }
+
+    if (emptyParenCount > 0) {
+      parenJobs.push({ item, emptyParenCount });
+    }
+    if (orphanMatches.length > 0) {
+      orphanJobs.push({ item, orphanMatches });
+    }
+    if (!text || (item.confidence || 0) < 0.72) {
+      fullFallbackItems.push(item);
+    }
+  }
+
+  if (parenJobs.length === 0 && orphanJobs.length === 0 && fullFallbackItems.length === 0) {
+    return lines;
+  }
+
   const hanjaService = await getOrCreateHanjaService(mod, onProgress);
 
   if (onProgress) {
-    onProgress({ percent: 72, label: '한글·한자 혼용 구간 정밀 분석 중...' });
+    onProgress({ percent: 74, label: '한글·한자 혼용 구간 정밀 복원 중...' });
   }
 
-  const segmentedMap = new Map();
-  const allChunkBoxes = [];
-  const chunkMeta = [];
+  // ---- Pass 1: Fill empty parentheses "()" using interior boxes between '(' and ')' ----
+  if (parenJobs.length > 0) {
+    const parenBoxes = [];
+    const parenMeta = [];
 
-  for (const item of flatItems) {
-    const chunks = segmentLineBoxIntoChunks(canvas, item.box);
-    if (chunks.length === 0) continue;
-    segmentedMap.set(item, chunks);
-    for (const ch of chunks) {
-      chunkMeta.push({ item, chunk: ch, index: allChunkBoxes.length });
-      allChunkBoxes.push(ch.box);
-    }
-  }
-
-  if (allChunkBoxes.length === 0) return lines;
-
-  const [korChunkRes, hanjaChunkRes] = await Promise.all([
-    korService.recognizeBoxes(canvas, allChunkBoxes),
-    hanjaService.recognizeBoxes(canvas, allChunkBoxes),
-  ]);
-
-  const mixedSplitJobs = [];
-  for (const meta of chunkMeta) {
-    const kRes = korChunkRes[meta.index] || { text: '', confidence: 0 };
-    const hRes = hanjaChunkRes[meta.index] || { text: '', confidence: 0 };
-    const kText = (kRes.text || '').trim();
-    const hText = (hRes.text || '').trim();
-    const kConf = kRes.confidence || 0;
-    const hConf = hRes.confidence || 0;
-    const nCells = meta.chunk.cells.length;
-
-    let chosenText = kText;
-    let chosenConf = kConf;
-
-    const kStripped = kText.replace(/[\s()\[\]「」『』,.!?;:·\-]/g, '');
-    const hHasHanja = HANJA_RE.test(hText);
-    const kHasLatinWord = /[a-zA-Z]{2,}/.test(kText);
-
-    if (meta.chunk.isBracket) {
-      const bracketCand = /^[()\[\]「」『』《》〈〉]$/.test(hText)
-        ? hText
-        : /^[()\[\]「」『』《》〈〉]$/.test(kText)
-          ? kText
-          : kConf >= hConf
-            ? kText
-            : hText;
-      chosenText = bracketCand;
-      chosenConf = Math.max(kConf, hConf);
-    } else if (!kStripped && hHasHanja && hConf >= 0.62) {
-      // Korean model emitted blank because the chunk is pure Hanja (e.g. "君子", "和而不同", "大韓民國")
-      chosenText = hText;
-      chosenConf = hConf;
-    } else if (
-      hHasHanja &&
-      !kHasLatinWord &&
-      hConf >= 0.84 &&
-      (kConf < 0.86 || kStripped.length < nCells) &&
-      hConf > kConf + 0.05
-    ) {
-      // Hanja model is strongly confident while Korean model dropped glyphs or struggled
-      chosenText = hText;
-      chosenConf = hConf;
-    }
-
-    meta.chunk.resolvedText = chosenText;
-    meta.chunk.resolvedConf = chosenConf;
-
-    // Detect touching Hanja+Hangul inside one word (e.g. "溫故知新의", "溫故知新과", "大韓民國은"):
-    // Korean model skips the Hanja prefix, so kStripped.length < nCells even if kConf is high!
-    const skippedGlyphs = !kHasLatinWord && kStripped.length > 0 && kStripped.length < nCells;
-    const uncertainMixed = !kHasLatinWord && Math.max(kConf, hConf) < 0.90;
-
-    if (!meta.chunk.isBracket && nCells >= 2 && (skippedGlyphs || uncertainMixed)) {
-      const splitSet = new Set();
-      if (skippedGlyphs && nCells - kStripped.length >= 1 && nCells - kStripped.length < nCells) {
-        splitSet.add(nCells - kStripped.length);
+    for (const job of parenJobs) {
+      const chunks = segmentLineBoxIntoChunks(canvas, job.item.box);
+      const bracketIndices = [];
+      for (let i = 0; i < chunks.length; i++) {
+        if (chunks[i].isBracket) bracketIndices.push(i);
       }
-      splitSet.add(nCells - 1);
-      if (nCells >= 3) splitSet.add(nCells - 2);
-      if (nCells >= 4) splitSet.add(1);
-      mixedSplitJobs.push({
-        chunk: meta.chunk,
-        splitPoints: Array.from(splitSet),
-        baseConf: chosenConf,
-        skippedGlyphs,
-      });
-    }
-  }
 
-  // Second pass: resolve touching Hanja+Hangul words (e.g. 溫故知新 + 의 / 溫故知新 + 과)
-  if (mixedSplitJobs.length > 0) {
-    const splitBoxes = [];
-    const jobEntries = [];
-    for (const job of mixedSplitJobs) {
-      const n = job.chunk.cells.length;
-      const candidates = [];
-      for (const sp of job.splitPoints) {
-        if (sp <= 0 || sp >= n) continue;
-        const leftIdx = splitBoxes.length;
-        splitBoxes.push(job.chunk.makeSubBox(0, sp));
-        const rightIdx = splitBoxes.length;
-        splitBoxes.push(job.chunk.makeSubBox(sp, n));
-        candidates.push({ leftIdx, rightIdx });
+      const interiorBoxes = [];
+      for (let b = 0; b + 1 < bracketIndices.length; b++) {
+        const openIdx = bracketIndices[b];
+        const closeIdx = bracketIndices[b + 1];
+        if (closeIdx > openIdx + 1) {
+          const innerChunks = chunks.slice(openIdx + 1, closeIdx);
+          const x0 = innerChunks[0].box.x;
+          const last = innerChunks[innerChunks.length - 1].box;
+          const x1 = last.x + last.width;
+          const y0 = innerChunks[0].box.y;
+          const h = innerChunks[0].box.height;
+          interiorBoxes.push({ x: x0, y: y0, width: Math.max(4, x1 - x0), height: h });
+          b++;
+        }
       }
-      if (candidates.length > 0) jobEntries.push({ job, candidates });
+
+      if (interiorBoxes.length > 0) {
+        const startIdx = parenBoxes.length;
+        for (const ib of interiorBoxes) parenBoxes.push(ib);
+        parenMeta.push({ job, startIdx, count: interiorBoxes.length, mode: 'interior' });
+      } else {
+        const startIdx = parenBoxes.length;
+        parenBoxes.push(job.item.box);
+        parenMeta.push({ job, startIdx, count: 1, mode: 'fullLine' });
+      }
     }
 
-    if (splitBoxes.length > 0) {
-      const [korSplitRes, hanjaSplitRes] = await Promise.all([
-        korService.recognizeBoxes(canvas, splitBoxes),
-        hanjaService.recognizeBoxes(canvas, splitBoxes),
-      ]);
-
-      for (const { job, candidates } of jobEntries) {
-        let bestText = job.chunk.resolvedText;
-        let bestScore = job.skippedGlyphs ? 0.55 : job.baseConf;
-
-        for (const { leftIdx, rightIdx } of candidates) {
-          const lk = korSplitRes[leftIdx] || { text: '', confidence: 0 };
-          const lh = hanjaSplitRes[leftIdx] || { text: '', confidence: 0 };
-          const rk = korSplitRes[rightIdx] || { text: '', confidence: 0 };
-          const rh = hanjaSplitRes[rightIdx] || { text: '', confidence: 0 };
-
-          // Candidate 1: Hanja stem + Korean particle (溫故知新의, 溫故知新과, 韓國은)
-          if (HANJA_RE.test(lh.text || '') && HANGUL_RE.test(rk.text || '')) {
-            const score = lh.confidence * 0.55 + rk.confidence * 0.45;
-            if (score > bestScore + 0.03 && lh.confidence >= 0.72 && rk.confidence >= 0.72) {
-              bestScore = score;
-              bestText = `${lh.text.trim()}${rk.text.trim()}`;
+    if (parenBoxes.length > 0) {
+      const hanjaParenRes = await hanjaService.recognizeBoxes(canvas, parenBoxes);
+      for (const meta of parenMeta) {
+        let hanjaFills = [];
+        if (meta.mode === 'interior') {
+          for (let i = 0; i < meta.count; i++) {
+            const res = hanjaParenRes[meta.startIdx + i];
+            const clean = extractCleanHanjaRun(res?.text || '');
+            if (clean && (res?.confidence || 0) >= 0.62) {
+              hanjaFills.push(clean);
             }
           }
+        } else {
+          const fullText = hanjaParenRes[meta.startIdx]?.text || '';
+          const groupMatches = [...fullText.matchAll(/\(([^()]*[\u4E00-\u9FFF][^()]*)\)/g)];
+          hanjaFills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
+        }
 
-          // Candidate 2: Korean prefix + Hanja suffix
-          if (HANGUL_RE.test(lk.text || '') && HANJA_RE.test(rh.text || '')) {
-            const score = lk.confidence * 0.45 + rh.confidence * 0.55;
-            if (score > bestScore + 0.03 && lk.confidence >= 0.72 && rh.confidence >= 0.72) {
-              bestScore = score;
-              bestText = `${lk.text.trim()}${rh.text.trim()}`;
+        if (hanjaFills.length > 0) {
+          let fillIdx = 0;
+          meta.job.item.text = meta.job.item.text.replace(/\(\s*\)/g, (match) => {
+            if (fillIdx < hanjaFills.length) {
+              return `(${hanjaFills[fillIdx++]})`;
             }
+            return match;
+          });
+        }
+      }
+    }
+  }
+
+  // ---- Pass 2: Restore inline Hanja stems before orphaned Korean particles (e.g. "溫故知新의") ----
+  if (orphanJobs.length > 0) {
+    const stemBoxes = [];
+    const stemMeta = [];
+
+    for (const job of orphanJobs) {
+      const chunks = segmentLineBoxIntoChunks(canvas, job.item.box);
+      const nonBracket = chunks.filter((c) => !c.isBracket && c.cells.length >= 2);
+      if (nonBracket.length === 0) continue;
+
+      const startIdx = stemBoxes.length;
+      for (const ch of nonBracket) {
+        const stemBox = ch.makeSubBox(0, ch.cells.length - 1);
+        stemBoxes.push(stemBox);
+      }
+      stemMeta.push({ job, chunks: nonBracket, startIdx });
+    }
+
+    if (stemBoxes.length > 0) {
+      const [korStemRes, hanjaStemRes] = await Promise.all([
+        korService.recognizeBoxes(canvas, stemBoxes),
+        hanjaService.recognizeBoxes(canvas, stemBoxes),
+      ]);
+
+      for (const meta of stemMeta) {
+        const lineBox = meta.job.item.box;
+        const verifiedStems = [];
+
+        for (let i = 0; i < meta.chunks.length; i++) {
+          const ch = meta.chunks[i];
+          const kRes = korStemRes[meta.startIdx + i] || { text: '', confidence: 0 };
+          const hRes = hanjaStemRes[meta.startIdx + i] || { text: '', confidence: 0 };
+          const kClean = (kRes.text || '').replace(/[\s,.!?;:()\[\]]/g, '');
+          const hClean = extractCleanHanjaRun(hRes.text || '');
+
+          const isGenuineHanjaStem =
+            hClean.length >= 2 &&
+            (hRes.confidence || 0) >= 0.78 &&
+            (kClean.length === 0 || (kRes.confidence || 0) < 0.72 || kClean.length <= Math.floor(hClean.length / 2));
+
+          if (isGenuineHanjaStem) {
+            const relPos = (ch.box.x + ch.box.width - lineBox.x) / Math.max(1, lineBox.width);
+            verifiedStems.push({ hanja: hClean, relPos });
           }
         }
 
-        job.chunk.resolvedText = bestText;
-        job.chunk.resolvedConf = bestScore;
+        if (verifiedStems.length > 0) {
+          let updatedText = meta.job.item.text;
+          const insertions = [];
+          const usedOrphans = new Set();
+
+          for (const stem of verifiedStems) {
+            let bestOrphan = null;
+            let bestDist = Infinity;
+            for (let oi = 0; oi < meta.job.orphanMatches.length; oi++) {
+              if (usedOrphans.has(oi)) continue;
+              const om = meta.job.orphanMatches[oi];
+              const dist = Math.abs(om.relPos - stem.relPos);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestOrphan = { oi, om };
+              }
+            }
+            if (bestOrphan && bestDist <= 0.35) {
+              usedOrphans.add(bestOrphan.oi);
+              insertions.push({ index: bestOrphan.om.index, hanja: stem.hanja });
+            }
+          }
+
+          insertions.sort((a, b) => b.index - a.index);
+          for (const ins of insertions) {
+            if (!updatedText.includes(ins.hanja)) {
+              updatedText =
+                updatedText.slice(0, ins.index) + ins.hanja + updatedText.slice(ins.index);
+            }
+          }
+          meta.job.item.text = updatedText;
+        }
       }
     }
   }
 
-  // Reassemble each line ONLY if Hanja was actually detected inside it;
-  // pure Korean/English lines keep the untouched high-accuracy full-line PP-OCRv5 result!
-  for (const [item, chunks] of segmentedMap.entries()) {
-    let merged = '';
-    let confSum = 0;
-    let confCount = 0;
-    for (let i = 0; i < chunks.length; i++) {
-      const ch = chunks[i];
-      const t = (ch.resolvedText || '').trim();
-      if (!t) continue;
-      if (!merged) {
-        merged = t;
-      } else {
-        const needsSpace =
-          ch.spaceBefore &&
-          !OPENING_PUNCT_RE.test(merged) &&
-          !CLOSING_PUNCT_RE.test(t);
-        merged += needsSpace ? ` ${t}` : t;
+  // ---- Pass 3: Pure-Hanja lines that PP-OCRv5 Korean could not read at all ----
+  if (fullFallbackItems.length > 0) {
+    const fbBoxes = fullFallbackItems.map((it) => it.box);
+    const fbRes = await hanjaService.recognizeBoxes(canvas, fbBoxes);
+    for (let i = 0; i < fullFallbackItems.length; i++) {
+      const hRes = fbRes[i];
+      if (hRes && HANJA_RE.test(hRes.text || '') && (hRes.confidence || 0) > (fullFallbackItems[i].confidence || 0) + 0.08) {
+        fullFallbackItems[i].text = hRes.text.trim();
+        fullFallbackItems[i].confidence = hRes.confidence;
       }
-      confSum += ch.resolvedConf || 0;
-      confCount++;
-    }
-    if (merged && confCount > 0 && HANJA_RE.test(merged)) {
-      const newAvg = confSum / confCount;
-      item.text = merged;
-      item.confidence = Math.max(item.confidence || 0, newAvg);
     }
   }
 
@@ -634,7 +671,6 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
     ...(unwarp ? { unwarp: true } : {}),
     // Keep spaceRecovery off for Korean models (enabling it splits Latin/Hangul letters like "Dig ita l")
     ...(lang === 'eng' ? { spaceRecovery: true } : {}),
-    ...(lang === 'kor+hanja' ? { strategy: 'per-box' } : {}),
   };
 
   const result = await cachedPaddleService.recognize(canvas, recognizeOpts);
