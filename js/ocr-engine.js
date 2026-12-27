@@ -1,9 +1,12 @@
 /**
  * Multi-tier OCR engine:
- * 1) Primary Free Engine: PaddleOCR (PP-OCRv5 Korean deep-learning model via ONNX Runtime Web)
- *    - 100% free, zero API key, runs locally inside PC/iPad/Phone browsers (WebGPU or WASM)
- *    - Far higher accuracy than Tesseract on curved, tilted, shadowed, serif Korean book photos
- * 2) Automatic Fallback Free Engine: Tesseract.js (4.0.0_best Korean LSTM + bbox spacing repair)
+ * 1) Primary Free Engine: PaddleOCR (ONNX Runtime Web)
+ *    - 'kor+eng' (default): PP-OCRv5 Korean model (11,172 Hangul + A-Z/a-z + 0-9) with spaceRecovery
+ *    - 'kor+hanja': Dual-model fusion (PP-OCRv5 Korean + PP-OCRv6 Small full 15,565 Traditional Hanja)
+ *      with automatic horizontal token/parenthesis/stem+particle segmentation
+ *    - 'kor': Pure Korean mode
+ *    - 'eng' / 'jpn' / 'multi': Dedicated language presets
+ * 2) Automatic Fallback Free Engine: Tesseract.js (4.0.0_best LSTM + bbox spacing repair)
  * 3) Optional Cloud Engine: Gemini Vision API + AI proofreading
  */
 
@@ -15,15 +18,21 @@ const TESSERACT_CDN_URLS = [
 ];
 const TESSDATA_BEST_URL = 'https://tessdata.projectnaptha.com/4.0.0_best';
 
+const HANGUL_RE = /[가-힣]/;
+const HANJA_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]/;
+const OPENING_PUNCT_RE = /[“"‘'(\[「『《〈]$/;
+const CLOSING_PUNCT_RE = /^[”"’'),.!?;:\]」』》〉…]/;
+
 let paddleModulePromise = null;
 let cachedPaddleService = null;
 let cachedPaddleKey = null;
+let cachedHanjaService = null;
 
 let tesseractScriptPromise = null;
 let cachedWorker = null;
 let cachedWorkerKey = null;
 
-/* ---------------- PaddleOCR (PP-OCRv5 Deep-Learning Browser OCR) ---------------- */
+/* ---------------- PaddleOCR (PP-OCRv5 / PP-OCRv6 Browser Deep-Learning OCR) ---------------- */
 
 function loadPaddleModule() {
   if (!paddleModulePromise) {
@@ -38,8 +47,8 @@ function loadPaddleModule() {
 function getPaddleModelForLang(mod, lang) {
   if (lang === 'eng') return mod.V5_EN_MOBILE_MODEL;
   if (lang === 'jpn') return mod.V3_JAPANESE_MOBILE_MODEL;
-  if (lang === 'multi') return mod.V6_TINY_MODEL;
-  // Default: PP-OCRv5 Korean mobile model (supports Korean + English + digits + punctuation)
+  if (lang === 'multi') return mod.V6_SMALL_MODEL;
+  // 'kor', 'kor+eng', 'kor+hanja' primary detector + recognizer
   return mod.V5_KOREAN_MOBILE_MODEL;
 }
 
@@ -91,7 +100,6 @@ export function reconstructTextFromPaddleLines(lines, fallbackText = '') {
     return (fallbackText || '').trim();
   }
 
-  // Ensure reading order top-to-bottom even on slightly skewed pages
   parsedLines.sort((a, b) => a.y0 - b.y0);
 
   const lineHeights = parsedLines.map((l) => l.height);
@@ -119,11 +127,388 @@ export function reconstructTextFromPaddleLines(lines, fallbackText = '') {
 }
 
 /**
- * Run high-accuracy free in-browser deep-learning OCR using PaddleOCR (PP-OCRv5).
+ * Segment a line bounding box horizontally into visual character cells & word/parenthesis chunks
+ * using vertical ink projection on the source canvas.
+ * Enables mixing Korean (PP-OCRv5) and Hanja (PP-OCRv6) inside the same book line.
+ */
+export function segmentLineBoxIntoChunks(canvas, box) {
+  if (!canvas || !box || box.width < 12 || box.height < 8) return [];
+
+  const bx = Math.max(0, Math.floor(box.x));
+  const by = Math.max(0, Math.floor(box.y));
+  const bw = Math.min(canvas.width - bx, Math.ceil(box.width));
+  const bh = Math.min(canvas.height - by, Math.ceil(box.height));
+  if (bw < 12 || bh < 8) return [];
+
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const imgData = ctx.getImageData(bx, by, bw, bh).data;
+
+  // Estimate background luminance from top/bottom border rows of the box
+  const lum = new Uint8Array(bw * bh);
+  let sumLum = 0;
+  let maxLum = 0;
+  for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+    const l = Math.round(0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2]);
+    lum[p] = l;
+    sumLum += l;
+    if (l > maxLum) maxLum = l;
+  }
+  const avgLum = sumLum / (bw * bh);
+  const paperLum = Math.max(avgLum, maxLum * 0.92);
+  const inkThresh = Math.min(paperLum - 22, paperLum * 0.82);
+
+  // Column ink counts & vertical span per column
+  const colCount = new Uint16Array(bw);
+  const colMinY = new Uint16Array(bw);
+  const colMaxY = new Uint16Array(bw);
+  colMinY.fill(bh);
+
+  for (let x = 0; x < bw; x++) {
+    let cnt = 0;
+    for (let y = 0; y < bh; y++) {
+      if (lum[y * bw + x] < inkThresh) {
+        cnt++;
+        if (y < colMinY[x]) colMinY[x] = y;
+        if (y > colMaxY[x]) colMaxY[x] = y;
+      }
+    }
+    colCount[x] = cnt;
+  }
+
+  // Extract raw horizontal ink runs
+  const rawRuns = [];
+  let inRun = false;
+  let startX = 0;
+  for (let x = 0; x < bw; x++) {
+    if (colCount[x] > 0 && !inRun) {
+      inRun = true;
+      startX = x;
+    } else if (colCount[x] === 0 && inRun) {
+      rawRuns.push({ x0: startX, x1: x - 1 });
+      inRun = false;
+    }
+  }
+  if (inRun) rawRuns.push({ x0: startX, x1: bw - 1 });
+  if (rawRuns.length === 0) return [];
+
+  // Measure vertical span of each run (used to spot thin tall parentheses '(' and ')')
+  const enrichRun = (r) => {
+    let minY = bh;
+    let maxY = 0;
+    for (let x = r.x0; x <= r.x1; x++) {
+      if (colCount[x] > 0) {
+        if (colMinY[x] < minY) minY = colMinY[x];
+        if (colMaxY[x] > maxY) maxY = colMaxY[x];
+      }
+    }
+    const w = r.x1 - r.x0 + 1;
+    const h = Math.max(1, maxY - minY + 1);
+    // Parentheses / brackets are narrow and tall
+    const isBracketLike = w <= bh * 0.36 && h >= bh * 0.52;
+    return { x0: r.x0, x1: r.x1, w, h, isBracketLike };
+  };
+
+  // Merge split left/right radicals belonging to the same square Hanja/Hangul glyph
+  const cells = [];
+  for (const raw of rawRuns) {
+    const run = enrichRun(raw);
+    if (cells.length === 0) {
+      cells.push(run);
+      continue;
+    }
+    const prev = cells[cells.length - 1];
+    const gap = run.x0 - prev.x1 - 1;
+    const combinedW = run.x1 - prev.x0 + 1;
+    // Merge only if neither is a bracket, gap is very small, and merged glyph still fits ~1 character width
+    if (
+      !prev.isBracketLike &&
+      !run.isBracketLike &&
+      gap <= Math.max(2, bh * 0.14) &&
+      combinedW <= bh * 1.04
+    ) {
+      prev.x1 = run.x1;
+      prev.w = combinedW;
+      prev.h = Math.max(prev.h, run.h);
+    } else {
+      cells.push(run);
+    }
+  }
+
+  // Group character cells into word/parenthesis chunks
+  const chunks = [];
+  let curCells = [];
+  let curSpaceBefore = false;
+
+  const makeBox = (cellList) => {
+    const padX = Math.max(2, Math.round(bh * 0.12));
+    const x0 = Math.max(0, bx + cellList[0].x0 - padX);
+    const x1 = Math.min(canvas.width, bx + cellList[cellList.length - 1].x1 + 1 + padX);
+    return {
+      x: x0,
+      y: by,
+      width: Math.max(4, x1 - x0),
+      height: bh,
+    };
+  };
+
+  const flushChunk = () => {
+    if (curCells.length === 0) return;
+    chunks.push({
+      cells: curCells,
+      box: makeBox(curCells),
+      spaceBefore: curSpaceBefore,
+      isBracket: curCells.length === 1 && curCells[0].isBracketLike,
+    });
+    curCells = [];
+  };
+
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (c.isBracketLike) {
+      flushChunk();
+      const gap = i > 0 ? c.x0 - cells[i - 1].x1 - 1 : 0;
+      curSpaceBefore = i > 0 && gap >= bh * 0.24;
+      curCells = [c];
+      flushChunk();
+      continue;
+    }
+
+    if (curCells.length === 0) {
+      const gap = i > 0 ? c.x0 - cells[i - 1].x1 - 1 : 0;
+      const prevWasBracket = i > 0 && cells[i - 1].isBracketLike;
+      curSpaceBefore = i > 0 && !prevWasBracket && gap >= bh * 0.24;
+      curCells.push(c);
+    } else {
+      const prev = curCells[curCells.length - 1];
+      const gap = c.x0 - prev.x1 - 1;
+      if (gap >= bh * 0.24) {
+        flushChunk();
+        curSpaceBefore = true;
+        curCells = [c];
+      } else {
+        curCells.push(c);
+      }
+    }
+  }
+  flushChunk();
+
+  // Attach sub-box helper for stem+particle splitting
+  for (const ch of chunks) {
+    ch.makeSubBox = (startIdx, endIdx) => makeBox(ch.cells.slice(startIdx, endIdx));
+  }
+  return chunks;
+}
+
+async function getOrCreateHanjaService(mod, onProgress) {
+  if (cachedHanjaService) return cachedHanjaService;
+  if (onProgress) {
+    onProgress({ percent: 42, label: '한자 전용 AI 인식 모델(15,565자) 다운로드 중 (최초 1회)...' });
+  }
+  const service = new mod.PaddleOcrService({
+    model: mod.V6_SMALL_MODEL,
+    recognition: {
+      maxCropSourceSideLength: 2400,
+      mainThreadYieldMs: 12,
+    },
+  });
+  await service.initialize();
+  cachedHanjaService = service;
+  return service;
+}
+
+/**
+ * Dual-model Korean + Hanja fusion pass:
+ * Keeps high-confidence Hangul/English boxes untouched, and resolves low-confidence
+ * mixed Hanja+Hangul lines by dual-scoring word/parenthesis/stem+particle segments
+ * with both PP-OCRv5 Korean and PP-OCRv6 Small (15,565 Traditional Hanja).
+ */
+async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgress) {
+  const flatItems = [];
+  for (const lineItems of lines || []) {
+    for (const item of lineItems || []) {
+      flatItems.push(item);
+    }
+  }
+
+  // Identify boxes where Korean model isn't super confident (likely contains Hanja)
+  const suspectItems = flatItems.filter((item) => {
+    const conf = typeof item.confidence === 'number' ? item.confidence : 0;
+    const text = (item.text || '').trim();
+    return conf < 0.91 || !text || /[?□■]/.test(text);
+  });
+
+  if (suspectItems.length === 0) return lines;
+
+  const hanjaService = await getOrCreateHanjaService(mod, onProgress);
+
+  if (onProgress) {
+    onProgress({ percent: 74, label: '한글·한자 혼용 구간 정밀 분석 중...' });
+  }
+
+  // Segment each suspect line box into word/parenthesis chunks
+  const segmentedMap = new Map();
+  const allChunkBoxes = [];
+  const chunkMeta = [];
+
+  for (const item of suspectItems) {
+    const chunks = segmentLineBoxIntoChunks(canvas, item.box);
+    if (chunks.length === 0) continue;
+    segmentedMap.set(item, chunks);
+    for (const ch of chunks) {
+      chunkMeta.push({ item, chunk: ch, index: allChunkBoxes.length });
+      allChunkBoxes.push(ch.box);
+    }
+  }
+
+  if (allChunkBoxes.length === 0) return lines;
+
+  const [korChunkRes, hanjaChunkRes] = await Promise.all([
+    korService.recognizeBoxes(canvas, allChunkBoxes),
+    hanjaService.recognizeBoxes(canvas, allChunkBoxes),
+  ]);
+
+  // First-pass choice per chunk + queue mixed stem+particle chunks (e.g. "溫故知新의")
+  const mixedSplitJobs = [];
+  for (const meta of chunkMeta) {
+    const kRes = korChunkRes[meta.index] || { text: '', confidence: 0 };
+    const hRes = hanjaChunkRes[meta.index] || { text: '', confidence: 0 };
+    const kText = (kRes.text || '').trim();
+    const hText = (hRes.text || '').trim();
+    const kConf = kRes.confidence || 0;
+    const hConf = hRes.confidence || 0;
+
+    let chosenText = kText;
+    let chosenConf = kConf;
+
+    if (meta.chunk.isBracket) {
+      // Preserve crisp parentheses/brackets
+      const bracketCand = /^[()\[\]「」『』《》〈〉]$/.test(hText)
+        ? hText
+        : /^[()\[\]「」『』《》〈〉]$/.test(kText)
+          ? kText
+          : kConf >= hConf
+            ? kText
+            : hText;
+      chosenText = bracketCand;
+      chosenConf = Math.max(kConf, hConf);
+    } else if (HANJA_RE.test(hText) && hConf >= 0.62 && hConf > kConf + 0.03) {
+      chosenText = hText;
+      chosenConf = hConf;
+    } else if (!kText && hText && hConf >= 0.55) {
+      chosenText = hText;
+      chosenConf = hConf;
+    }
+
+    meta.chunk.resolvedText = chosenText;
+    meta.chunk.resolvedConf = chosenConf;
+
+    // If neither model was highly confident on a multi-character word, it may be Hanja+Hangul touching
+    // directly without a space (e.g., "溫故知新의", "大韓民國은", "溫故知新으로")
+    const nCells = meta.chunk.cells.length;
+    if (!meta.chunk.isBracket && nCells >= 2 && Math.max(kConf, hConf) < 0.90) {
+      const splitPoints = [nCells - 1];
+      if (nCells >= 3) splitPoints.push(nCells - 2);
+      if (nCells >= 4) splitPoints.push(1);
+      mixedSplitJobs.push({ chunk: meta.chunk, splitPoints, baseConf: chosenConf });
+    }
+  }
+
+  // Second pass: resolve touching Hanja+Hangul words (e.g. 溫故知新 + 의)
+  if (mixedSplitJobs.length > 0) {
+    const splitBoxes = [];
+    const jobEntries = [];
+    for (const job of mixedSplitJobs) {
+      const n = job.chunk.cells.length;
+      const candidates = [];
+      for (const sp of job.splitPoints) {
+        const leftIdx = splitBoxes.length;
+        splitBoxes.push(job.chunk.makeSubBox(0, sp));
+        const rightIdx = splitBoxes.length;
+        splitBoxes.push(job.chunk.makeSubBox(sp, n));
+        candidates.push({ leftIdx, rightIdx });
+      }
+      jobEntries.push({ job, candidates });
+    }
+
+    const [korSplitRes, hanjaSplitRes] = await Promise.all([
+      korService.recognizeBoxes(canvas, splitBoxes),
+      hanjaService.recognizeBoxes(canvas, splitBoxes),
+    ]);
+
+    for (const { job, candidates } of jobEntries) {
+      let bestText = job.chunk.resolvedText;
+      let bestScore = job.baseConf;
+
+      for (const { leftIdx, rightIdx } of candidates) {
+        const lk = korSplitRes[leftIdx] || { text: '', confidence: 0 };
+        const lh = hanjaSplitRes[leftIdx] || { text: '', confidence: 0 };
+        const rk = korSplitRes[rightIdx] || { text: '', confidence: 0 };
+        const rh = hanjaSplitRes[rightIdx] || { text: '', confidence: 0 };
+
+        // Candidate 1: Hanja stem + Korean particle (most common: 溫故知新의, 韓國은)
+        if (HANJA_RE.test(lh.text || '') && HANGUL_RE.test(rk.text || '')) {
+          const score = lh.confidence * 0.55 + rk.confidence * 0.45;
+          if (score > bestScore + 0.04 && lh.confidence >= 0.70 && rk.confidence >= 0.72) {
+            bestScore = score;
+            bestText = `${lh.text.trim()}${rk.text.trim()}`;
+          }
+        }
+
+        // Candidate 2: Korean prefix + Hanja suffix (e.g., 신漢文)
+        if (HANGUL_RE.test(lk.text || '') && HANJA_RE.test(rh.text || '')) {
+          const score = lk.confidence * 0.45 + rh.confidence * 0.55;
+          if (score > bestScore + 0.04 && lk.confidence >= 0.72 && rh.confidence >= 0.70) {
+            bestScore = score;
+            bestText = `${lk.text.trim()}${rh.text.trim()}`;
+          }
+        }
+      }
+
+      job.chunk.resolvedText = bestText;
+      job.chunk.resolvedConf = bestScore;
+    }
+  }
+
+  // Reassemble each suspect item's text from its resolved chunks
+  for (const [item, chunks] of segmentedMap.entries()) {
+    let merged = '';
+    let confSum = 0;
+    let confCount = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      const ch = chunks[i];
+      const t = (ch.resolvedText || '').trim();
+      if (!t) continue;
+      if (!merged) {
+        merged = t;
+      } else {
+        const needsSpace =
+          ch.spaceBefore &&
+          !OPENING_PUNCT_RE.test(merged) &&
+          !CLOSING_PUNCT_RE.test(t);
+        merged += needsSpace ? ` ${t}` : t;
+      }
+      confSum += ch.resolvedConf || 0;
+      confCount++;
+    }
+    if (merged && confCount > 0) {
+      const newAvg = confSum / confCount;
+      // Apply fused result if it actually found Hanja or improved confidence
+      if (HANJA_RE.test(merged) || newAvg >= (item.confidence || 0)) {
+        item.text = merged;
+        item.confidence = Math.max(item.confidence || 0, newAvg);
+      }
+    }
+  }
+
+  return lines;
+}
+
+/**
+ * Run high-accuracy free in-browser deep-learning OCR using PaddleOCR.
  * Automatically falls back to Tesseract.js if the device cannot initialize ONNX Runtime Web.
  */
 export async function runFreeOcr(processed, options = {}, onProgress) {
-  const lang = options.lang || 'kor';
+  const lang = options.lang || 'kor+eng';
   const unwarp = Boolean(options.unwarp);
 
   try {
@@ -135,19 +520,26 @@ export async function runFreeOcr(processed, options = {}, onProgress) {
     }
     const fallbackUrl =
       processed.dataUrl || processed.canvas.toDataURL('image/png');
-    const tessLang = lang === 'multi' ? 'kor+eng' : lang;
+    const tessLang =
+      lang === 'kor+hanja'
+        ? 'kor+chi_tra+eng'
+        : lang === 'multi'
+          ? 'kor+eng'
+          : lang;
     return await runTesseractOcr(fallbackUrl, { lang: tessLang }, onProgress);
   }
 }
 
 export async function runPaddleOcr(canvas, options = {}, onProgress) {
-  const lang = typeof options === 'string' ? options : options.lang || 'kor';
+  const lang = typeof options === 'string' ? options : options.lang || 'kor+eng';
   const unwarp = typeof options === 'object' ? Boolean(options.unwarp) : false;
 
   if (onProgress) onProgress({ percent: 8, label: '딥러닝 OCR 엔진(PP-OCRv5) 불러오는 중...' });
 
   const mod = await loadPaddleModule();
-  const serviceKey = `${lang}|${unwarp ? 'unwarp' : 'flat'}`;
+  // 'kor', 'kor+eng', 'kor+hanja' all share the same primary V5_KOREAN_MOBILE_MODEL service
+  const baseLangKey = lang.startsWith('kor') ? 'kor_base' : lang;
+  const serviceKey = `${baseLangKey}|${unwarp ? 'unwarp' : 'flat'}`;
 
   if (!cachedPaddleService || cachedPaddleKey !== serviceKey) {
     if (cachedPaddleService) {
@@ -161,7 +553,7 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
 
     if (onProgress) {
       onProgress({
-        percent: 26,
+        percent: 24,
         label: unwarp
           ? '한국어 AI + 굴곡 보정 모델 다운로드 중 (최초 1회)...'
           : '한국어 AI 인식 모델 다운로드 중 (최초 1회)...',
@@ -187,19 +579,47 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
 
   if (onProgress) {
     onProgress({
-      percent: 62,
+      percent: 56,
       label: unwarp
         ? '책 페이지 굴곡 펴기 및 글자 인식 중...'
-        : '책 사진에서 글자 영역 분석·인식 중...',
+        : lang === 'kor+hanja'
+          ? '책 사진에서 한글·한자 영역 분석 중...'
+          : '책 사진에서 글자 영역 분석·인식 중...',
     });
   }
 
-  const result = await cachedPaddleService.recognize(canvas, unwarp ? { unwarp: true } : undefined);
+  const recognizeOpts = {
+    ...(unwarp ? { unwarp: true } : {}),
+    // Recover English inter-word spaces cleanly in mixed Korean+English / Hanja / English modes
+    ...(lang === 'kor+eng' || lang === 'kor+hanja' || lang === 'eng'
+      ? { spaceRecovery: true }
+      : {}),
+    ...(lang === 'kor+hanja' ? { strategy: 'per-box' } : {}),
+  };
+
+  const result = await cachedPaddleService.recognize(canvas, recognizeOpts);
+
+  let lines = result?.lines || [];
+  if (lang === 'kor+hanja' && lines.length > 0) {
+    lines = await fuseKoreanAndHanjaLines(canvas, lines, cachedPaddleService, mod, onProgress);
+  }
 
   if (onProgress) onProgress({ percent: 96, label: '문단 정리 중...' });
 
-  const text = reconstructTextFromPaddleLines(result?.lines, result?.text || '');
-  const rawConf = typeof result?.confidence === 'number' ? result.confidence : 0;
+  const text = reconstructTextFromPaddleLines(lines, result?.text || '');
+
+  // Compute average confidence across finalized line items
+  let confSum = 0;
+  let confCnt = 0;
+  for (const lineItems of lines) {
+    for (const item of lineItems || []) {
+      if (typeof item?.confidence === 'number') {
+        confSum += item.confidence;
+        confCnt++;
+      }
+    }
+  }
+  const rawConf = confCnt > 0 ? confSum / confCnt : (typeof result?.confidence === 'number' ? result.confidence : 0);
   const confidence = rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf);
 
   // Extract normalized bounding boxes for visual canvas overlay
@@ -207,7 +627,7 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
   const innerW = Math.max(1, (canvas?.width || 1) - pad * 2);
   const innerH = Math.max(1, (canvas?.height || 1) - pad * 2);
   const boxes = [];
-  for (const lineItems of result?.lines || []) {
+  for (const lineItems of lines) {
     for (const item of lineItems || []) {
       if (!item?.box) continue;
       const itemConf = typeof item.confidence === 'number'
@@ -229,7 +649,7 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
   return {
     text,
     confidence: Math.max(0, Math.min(100, confidence)),
-    engine: 'paddle',
+    engine: lang === 'kor+hanja' ? 'paddle-hanja' : 'paddle',
     boxes,
   };
 }
@@ -280,10 +700,6 @@ function translateTesseractStatus(status) {
   return map[status] || status || '처리 중';
 }
 
-const HANGUL_RE = /[가-힣]/;
-const OPENING_PUNCT_RE = /[“"‘'(\[「『《〈]$/;
-const CLOSING_PUNCT_RE = /^[”"’'),.!?;:\]」』》〉…]/;
-
 export function reconstructTextFromBlocks(blocks, lang = 'kor') {
   if (!Array.isArray(blocks) || blocks.length === 0) return null;
 
@@ -296,7 +712,7 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
         const words = (line.words || []).filter((w) => {
           const t = (w.text || '').trim();
           if (!t) return false;
-          if (t.length === 1 && !HANGUL_RE.test(t) && !/[a-zA-Z0-9]/.test(t) && (w.confidence || 0) < 35) {
+          if (t.length === 1 && !HANGUL_RE.test(t) && !HANJA_RE.test(t) && !/[a-zA-Z0-9]/.test(t) && (w.confidence || 0) < 35) {
             return false;
           }
           return true;
@@ -320,7 +736,7 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
       const chars = [...text];
       if (chars.length > 0 && w.bbox) {
         const ww = w.bbox.x1 - w.bbox.x0;
-        if (ww > 4 && (!isKorean || HANGUL_RE.test(text))) {
+        if (ww > 4 && (!isKorean || HANGUL_RE.test(text) || HANJA_RE.test(text))) {
           charWidths.push(ww / chars.length);
         }
       }
@@ -352,7 +768,7 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
     for (const w of words) {
       const t = w.text.trim();
       const chars = [...t];
-      if (chars.length > 0 && w.bbox && HANGUL_RE.test(t)) {
+      if (chars.length > 0 && w.bbox && (HANGUL_RE.test(t) || HANJA_RE.test(t))) {
         const cw = (w.bbox.x1 - w.bbox.x0) / chars.length;
         if (cw > 4) localCharWidths.push(cw);
       }
@@ -373,15 +789,15 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
       const prevText = prev.text.trim();
       const gapPx = cur.bbox && prev.bbox ? cur.bbox.x0 - prev.bbox.x1 : charW * 0.4;
       const gapRatio = gapPx / Math.max(8, charW);
-      const prevEndsHangul = HANGUL_RE.test(prevText.slice(-1));
-      const curStartsHangul = HANGUL_RE.test(token[0]);
+      const prevEndsCjk = HANGUL_RE.test(prevText.slice(-1)) || HANJA_RE.test(prevText.slice(-1));
+      const curStartsCjk = HANGUL_RE.test(token[0]) || HANJA_RE.test(token[0]);
 
       let joinWithSpace = true;
       if (OPENING_PUNCT_RE.test(prevText) || CLOSING_PUNCT_RE.test(token)) {
         joinWithSpace = false;
-      } else if (isKorean && prevEndsHangul && curStartsHangul) {
+      } else if (isKorean && prevEndsCjk && curStartsCjk) {
         joinWithSpace = gapRatio >= 0.31;
-      } else if (isKorean && (prevEndsHangul || curStartsHangul)) {
+      } else if (isKorean && (prevEndsCjk || curStartsCjk)) {
         joinWithSpace = gapRatio >= 0.30;
       } else {
         joinWithSpace = gapRatio >= 0.16;
@@ -396,7 +812,7 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
 }
 
 export async function runTesseractOcr(imageDataUrl, options = {}, onProgress) {
-  const lang = typeof options === 'string' ? options : options.lang || 'kor';
+  const lang = typeof options === 'string' ? options : options.lang || 'kor+eng';
 
   if (onProgress) onProgress({ percent: 5, label: '백업 무료 OCR 엔진 준비 중...' });
 
@@ -493,9 +909,9 @@ export async function runGeminiOcr(imageDataUrl, options, onProgress) {
 
   const { mimeType, base64Data } = parseDataUrl(imageDataUrl);
   const promptLines = [
-    '당신은 책 페이지 전문 OCR 엔진입니다. 제공된 책 사진에서 본문 글자를 빠짐없이 정확하게 추출해 주세요.',
+    '당신은 책 페이지 전문 OCR 엔진입니다. 제공된 책 사진에서 본문 글자(한글, 영어, 한자, 숫자, 기호 모두 포함)를 빠짐없이 정확하게 추출해 주세요.',
     '규칙:',
-    '1. 사진에 적힌 원문 내용을 임의로 요약·생략·각색하지 말고 있는 그대로 옮겨 적으세요.',
+    '1. 사진에 적힌 원문 내용을 임의로 요약·생략·번역하지 말고 한글·영어·한자 원형 그대로 옮겨 적으세요.',
     '2. 읽기 순서(가로쓰기/세로쓰기/다단 편집 포함)를 정확히 따르세요.',
     mergeParagraphs
       ? '3. 책의 줄바꿈은 자연스러운 문단으로 이어 붙이고, 문단이 바뀔 때만 빈 줄을 넣어 주세요.'
@@ -568,8 +984,8 @@ export async function proofreadTextWithGemini(text, { apiKey, model = 'gemini-2.
 
   const prompt = [
     '아래 텍스트는 책 사진을 OCR로 추출한 결과입니다.',
-    '원래 저자의 문장과 의미를 절대 바꾸거나 요약하지 말고, 다음 작업만 수행해 주세요:',
-    '1. 명백한 OCR 오인식 오타(예: 잘못 인식된 한글 자모, 불필요한 기호, 깨진 띄어쓰기)를 자연스럽게 교정하세요.',
+    '원래 저자의 문장과 의미(한글·영어·한자 표기 포함)를 절대 바꾸거나 요약·번역하지 말고, 다음 작업만 수행해 주세요:',
+    '1. 명백한 OCR 오인식 오타(예: 잘못 인식된 한글 자모, 한자 오인식, 깨진 띄어쓰기)를 자연스럽게 교정하세요.',
     '2. 문장 중간에 어색하게 끊긴 줄바꿈을 자연스러운 문단으로 이어 붙이세요.',
     '3. 불필요한 쪽 번호나 깨진 잡음 문자를 제거하세요.',
     '4. 설명이나 코드블록 없이 교정된 본문만 출력하세요.',

@@ -135,7 +135,7 @@ export function cleanBookText(rawText, options = {}) {
       .split('\n\n')
       .map((para) =>
         para
-          .replace(/([.!?…][”’"']?)\s+(?=[가-힣a-zA-Z0-9“‘"'])/g, '$1\n')
+          .replace(/([.!?…][”’"']?)\s+(?=[가-힣\u4E00-\u9FFFa-zA-Z0-9“‘"'])/g, '$1\n')
           .trim()
       )
       .join('\n\n');
@@ -164,9 +164,9 @@ function normalizeLineSpacing(text) {
   // Normalize inside quotes & brackets
   out = out.replace(/([(“‘\[「『])\s+/g, '$1');
   out = out.replace(/\s+([)”’\]」』])/g, '$1');
-  // Ensure a space after comma/period/question/exclamation when followed by Hangul or Latin letter
-  out = out.replace(/([,!?;:])([가-힣a-zA-Z“‘"'])/g, '$1 $2');
-  out = out.replace(/(\.)([가-힣a-zA-Z“‘"'])/g, '$1 $2');
+  // Ensure a space after comma/period/question/exclamation when followed by Hangul, Hanja, or Latin letter
+  out = out.replace(/([,!?;:])([가-힣\u4E00-\u9FFFa-zA-Z“‘"'])/g, '$1 $2');
+  out = out.replace(/(\.)([가-힣\u4E00-\u9FFFa-zA-Z“‘"'])/g, '$1 $2');
   // Restore ellipses without spaces
   out = out.replace(/\.\s+\.\s+\./g, '...');
   // Pair balanced straight double quotes into Korean typographic quotes (“...”)

@@ -45,7 +45,7 @@ const state = {
   viewMode: 'single', // 'single' | 'combined'
   showRawText: false,
   engine: localStorage.getItem(STORAGE_KEYS.engine) === 'gemini' ? 'gemini' : 'paddle',
-  ocrLang: 'kor',
+  ocrLang: 'kor+eng',
   geminiApiKey: localStorage.getItem(STORAGE_KEYS.apiKey) || '',
   geminiModel: localStorage.getItem(STORAGE_KEYS.model) || 'gemini-2.5-flash',
   cleanupOptions: {
@@ -1129,6 +1129,7 @@ function renderQueue() {
 
     const engineTag = {
       paddle: 'PP-OCRv5',
+      'paddle-hanja': 'PP-OCRv5 + 한자 듀얼',
       tesseract: 'Tesseract 백업',
       gemini: 'Gemini',
     }[page.ocrEngine] || '';
