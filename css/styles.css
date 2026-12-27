@@ -704,8 +704,27 @@ body {
 .progress-meta {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   font-size: 11.5px;
   color: var(--text-muted);
+}
+
+.progress-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn-cancel-ocr {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.btn-cancel-ocr:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .progress-track {
@@ -1112,6 +1131,25 @@ body {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.photo-compare-pane {
+  max-height: 36%;
+  min-height: 120px;
+  overflow: auto;
+  background: var(--stage-bg);
+  border-bottom: 1.5px solid var(--border-strong);
+  padding: 8px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.photo-compare-pane img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  box-shadow: var(--shadow-sm);
+  display: inline-block;
 }
 
 .result-editor-wrap {

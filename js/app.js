@@ -22,6 +22,7 @@ import {
   runFreeOcr,
   runGeminiOcr,
 } from './ocr-engine.js';
+import { convertPdfFileToImages } from './pdf-loader.js';
 import { generateQrSvg } from './qrcode.js';
 import {
   buildCombinedDocument,
@@ -62,6 +63,8 @@ const state = {
   serifMode: localStorage.getItem(STORAGE_KEYS.serif) === 'true',
   unwarpPage: false,
   showOcrBoxes: false,
+  comparePhotoMode: false,
+  cancelRequested: false,
   combinedOverrideText: null,
   undoStack: [],
   isSpeaking: false,
@@ -107,6 +110,7 @@ const els = {
   batchProgressLabel: document.getElementById('batchProgressLabel'),
   batchProgressPct: document.getElementById('batchProgressPct'),
   batchProgressBar: document.getElementById('batchProgressBar'),
+  cancelOcrBtn: document.getElementById('cancelOcrBtn'),
   extractAllBtn: document.getElementById('extractAllBtn'),
 
   activePageMeta: document.getElementById('activePageMeta'),
@@ -140,9 +144,12 @@ const els = {
   tabSingleBtn: document.getElementById('tabSingleBtn'),
   tabCombinedBtn: document.getElementById('tabCombinedBtn'),
   extractedCountBadge: document.getElementById('extractedCountBadge'),
+  comparePhotoBtn: document.getElementById('comparePhotoBtn'),
   ttsBtn: document.getElementById('ttsBtn'),
   toggleFindBtn: document.getElementById('toggleFindBtn'),
   aiProofreadBtn: document.getElementById('aiProofreadBtn'),
+  photoComparePane: document.getElementById('photoComparePane'),
+  comparePhotoImg: document.getElementById('comparePhotoImg'),
 
   findReplaceBar: document.getElementById('findReplaceBar'),
   findInput: document.getElementById('findInput'),
@@ -316,11 +323,31 @@ function performUndo() {
       renderResult();
     }
   } else {
+    state.combinedOverrideText = snap.text;
     els.resultTextarea.value = snap.text;
     updateStats(snap.text);
+    persistCurrentDraft();
   }
   els.undoTextBtn.disabled = state.undoStack.length === 0;
   showToast('이전 텍스트로 되돌렸습니다.');
+}
+
+function updateComparePhotoPreview() {
+  const page = getActivePage();
+  const visible = state.comparePhotoMode && state.viewMode === 'single' && Boolean(page);
+  els.photoComparePane.classList.toggle('hidden', !visible);
+  els.comparePhotoBtn.classList.toggle('active-toggle', visible);
+  if (!visible) return;
+  try {
+    const preview = renderProcessedForOcr(page, {
+      maxDimension: 1200,
+      format: 'image/jpeg',
+      addQuietPadding: false,
+    });
+    els.comparePhotoImg.src = preview.dataUrl;
+  } catch {
+    els.comparePhotoImg.src = page.objectUrl;
+  }
 }
 
 /* ---------------- Typography, Theme & Settings ---------------- */
@@ -745,15 +772,50 @@ function toggleSpeakText() {
 /* ---------------- Page Management ---------------- */
 
 async function addImageFiles(fileList, { fromSingleCamera = false } = {}) {
-  const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
-  if (files.length === 0) {
-    showToast('이미지 파일(JPG, PNG, WebP 등)만 올릴 수 있습니다.', 'error');
+  const rawFiles = Array.from(fileList || []);
+  const pdfFiles = rawFiles.filter(
+    (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '')
+  );
+  const imageFiles = rawFiles.filter((f) => f.type.startsWith('image/'));
+
+  if (pdfFiles.length === 0 && imageFiles.length === 0) {
+    const hasHeic = rawFiles.some((f) => /\.(heic|heif)$/i.test(f.name || ''));
+    showToast(
+      hasHeic
+        ? 'HEIC 사진은 브라우저에서 직접 읽을 수 없습니다. JPG/PNG로 변환하거나 카메라로 촬영해 주세요.'
+        : '이미지 파일(JPG, PNG, WebP) 또는 PDF 파일만 올릴 수 있습니다.',
+      'error'
+    );
     return;
+  }
+
+  const expandedImages = [...imageFiles];
+
+  if (pdfFiles.length > 0) {
+    setProgress(true, 5, 'PDF 파일 변환 준비 중...');
+    try {
+      for (const pdfFile of pdfFiles) {
+        const converted = await convertPdfFileToImages(pdfFile, ({ percent, label }) => {
+          setProgress(true, percent, label);
+        });
+        expandedImages.push(...converted.files);
+        if (converted.truncated) {
+          showToast(
+            `"${pdfFile.name}"는 총 ${converted.totalInPdf}페이지 중 앞 ${converted.files.length}페이지만 불러왔습니다.`,
+            'info'
+          );
+        }
+      }
+    } catch (err) {
+      showToast(err?.message || 'PDF 파일을 변환하지 못했습니다.', 'error');
+    } finally {
+      if (!state.isProcessing) setProgress(false);
+    }
   }
 
   let added = 0;
   let firstAddedId = null;
-  for (const file of files) {
+  for (const file of expandedImages) {
     try {
       const objectUrl = URL.createObjectURL(file);
       const imgElement = await loadImageFromUrl(objectUrl);
@@ -793,7 +855,7 @@ async function addImageFiles(fileList, { fromSingleCamera = false } = {}) {
     }
     state.combinedOverrideText = null;
     renderAll();
-    showToast(`${added}장의 책 사진을 추가했습니다.`, 'success');
+    showToast(`${added}장의 책 페이지를 추가했습니다.`, 'success');
     if (fromSingleCamera && isMobileViewport()) {
       setMobileTab('editor');
     }
@@ -848,6 +910,10 @@ function deletePage(pageId) {
   if (state.activePageId === pageId) {
     const next = state.pages[Math.min(idx, state.pages.length - 1)] || null;
     state.activePageId = next ? next.id : null;
+  }
+  state.combinedOverrideText = null;
+  if (state.pages.length === 0) {
+    clearDraft();
   }
   renderAll();
 }
@@ -905,11 +971,14 @@ function applyCurrentSettingsToAll() {
 
   for (const page of state.pages) {
     if (page.id === active.id) continue;
+    page.rotation = active.rotation || 0;
+    page.fineAngle = active.fineAngle || 0;
     page.filter = active.filter;
     page.brightness = active.brightness || 0;
     page.crop = { ...active.crop };
+    page.ocrBoxes = [];
   }
-  showToast(`현재 화질·밝기·자르기 영역을 전체 ${state.pages.length}페이지에 적용했습니다.`, 'success');
+  showToast(`현재 회전·화질·밝기·자르기 영역을 전체 ${state.pages.length}페이지에 적용했습니다.`, 'success');
 }
 
 /* ---------------- OCR Execution ---------------- */
@@ -1017,12 +1086,19 @@ async function handleExtractAll() {
 
   stopSpeaking();
   state.isProcessing = true;
+  state.cancelRequested = false;
+  els.cancelOcrBtn.classList.remove('hidden');
   renderControlsDisabled();
 
   let successCount = 0;
+  let canceled = false;
   const total = state.pages.length;
 
   for (let i = 0; i < total; i++) {
+    if (state.cancelRequested) {
+      canceled = true;
+      break;
+    }
     const page = state.pages[i];
     state.activePageId = page.id;
     renderEditor();
@@ -1031,13 +1107,17 @@ async function handleExtractAll() {
   }
 
   state.isProcessing = false;
+  state.cancelRequested = false;
+  els.cancelOcrBtn.classList.add('hidden');
   setProgress(false);
   if (total > 1 && successCount > 0) {
     state.viewMode = 'combined';
   }
   renderAll();
 
-  if (successCount === total) {
+  if (canceled) {
+    showToast(`일괄 추출을 중지했습니다. (${successCount}/${total}페이지 완료)`, 'info');
+  } else if (successCount === total) {
     showToast(`총 ${total}페이지 글자 추출을 모두 마쳤습니다.`, 'success');
   } else if (successCount > 0) {
     showToast(`${total}페이지 중 ${successCount}페이지를 추출했습니다.`, 'info');
@@ -1102,6 +1182,7 @@ function renderControlsDisabled() {
   els.clearAllBtn.disabled = !hasPages || busy;
   els.extractAllBtn.disabled = !hasPages || busy;
   els.extractCurrentBtn.disabled = !page || busy;
+  els.comparePhotoBtn.disabled = !page || state.viewMode === 'combined';
   els.aiProofreadBtn.disabled = busy;
 
   els.rotateLeftBtn.disabled = !page || busy;
@@ -1302,6 +1383,8 @@ function renderResult() {
     els.accuracyHintText.textContent =
       `인식 신뢰도 ${page.confidence}% — 책 여백을 잘라내거나 ‘${isOriginal ? '선명화' : '원본'}’ 필터로 다시 추출하면 정확도가 올라갑니다.`;
   }
+  els.comparePhotoBtn.disabled = !page || isCombined;
+  updateComparePhotoPreview();
 }
 
 function renderAll() {
@@ -1596,20 +1679,25 @@ function bindEvents() {
     const page = getActivePage();
     if (!page) return;
     page.rotation = ((page.rotation - 90) % 360 + 360) % 360;
+    page.ocrBoxes = [];
     editor.invalidateBase();
+    updateComparePhotoPreview();
   });
 
   els.rotateRightBtn.addEventListener('click', () => {
     const page = getActivePage();
     if (!page) return;
     page.rotation = (page.rotation + 90) % 360;
+    page.ocrBoxes = [];
     editor.invalidateBase();
+    updateComparePhotoPreview();
   });
 
   els.fineAngleSlider.addEventListener('input', () => {
     const page = getActivePage();
     if (!page) return;
     page.fineAngle = Number(els.fineAngleSlider.value);
+    page.ocrBoxes = [];
     els.fineAngleValue.textContent = `${page.fineAngle}°`;
     editor.invalidateBase();
   });
@@ -1620,11 +1708,13 @@ function bindEvents() {
     page.rotation = 0;
     page.fineAngle = 0;
     page.brightness = 0;
+    page.ocrBoxes = [];
     els.fineAngleSlider.value = '0';
     els.fineAngleValue.textContent = '0°';
     els.brightnessSlider.value = '0';
     els.brightnessValue.textContent = '0';
     editor.invalidateBase();
+    updateComparePhotoPreview();
   });
 
   els.autoCropBtn.addEventListener('click', () => {
@@ -1735,9 +1825,20 @@ function bindEvents() {
   // OCR Actions
   els.extractCurrentBtn.addEventListener('click', handleExtractCurrent);
   els.extractAllBtn.addEventListener('click', handleExtractAll);
+  els.cancelOcrBtn.addEventListener('click', () => {
+    if (!state.isProcessing) return;
+    state.cancelRequested = true;
+    showToast('현재 페이지 완료 후 일괄 추출을 중지합니다...');
+  });
   els.aiProofreadBtn.addEventListener('click', handleAiProofread);
 
-  // Smart Result Tools (TTS, Find & Replace, Typography, Undo)
+  // Smart Result Tools (Photo Compare, TTS, Find & Replace, Typography, Undo)
+  els.comparePhotoBtn.addEventListener('click', () => {
+    if (!getActivePage() || state.viewMode === 'combined') return;
+    state.comparePhotoMode = !state.comparePhotoMode;
+    updateComparePhotoPreview();
+  });
+
   els.ttsBtn.addEventListener('click', toggleSpeakText);
 
   els.toggleFindBtn.addEventListener('click', () => {

@@ -118,8 +118,8 @@
           <button type="button" class="btn-link" id="clearAllBtn" disabled>전체 비우기</button>
         </div>
 
-        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="책 사진 추가하기">
-          <input type="file" id="fileInput" accept="image/*" multiple hidden />
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="책 사진 또는 PDF 추가하기">
+          <input type="file" id="fileInput" accept="image/*,.pdf,application/pdf" multiple hidden />
           <input type="file" id="mobileCameraInput" accept="image/*" capture="environment" hidden />
           <div class="dropzone-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -128,8 +128,8 @@
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
           </div>
-          <p class="dropzone-main">책 사진 올리기 (여러 장 가능)</p>
-          <p class="dropzone-hint">드래그 앤 드롭 · 클릭 · Ctrl+V 붙여넣기</p>
+          <p class="dropzone-main">책 사진 · 스캔 PDF 올리기</p>
+          <p class="dropzone-hint">이미지·PDF 드래그 · 클릭 · Ctrl+V</p>
           <div class="dropzone-actions">
             <button type="button" class="btn btn-secondary btn-xs" id="uploadTriggerBtn">
               <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -162,7 +162,10 @@
           <div class="progress-wrap hidden" id="batchProgressWrap">
             <div class="progress-meta">
               <span id="batchProgressLabel">준비 중...</span>
-              <span id="batchProgressPct">0%</span>
+              <div class="progress-meta-right">
+                <span id="batchProgressPct">0%</span>
+                <button type="button" class="btn-link btn-cancel-ocr hidden" id="cancelOcrBtn">중지</button>
+              </div>
             </div>
             <div class="progress-track">
               <div class="progress-bar" id="batchProgressBar" style="width: 0%"></div>
@@ -309,6 +312,12 @@
           </div>
 
           <div class="result-header-actions">
+            <button type="button" class="btn btn-icon btn-xs" id="comparePhotoBtn" disabled title="책 사진과 추출 글자를 위아래로 대조하며 검수" aria-label="사진 대조 보기">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+              </svg>
+            </button>
             <button type="button" class="btn btn-icon btn-xs" id="ttsBtn" disabled title="음성으로 읽어주기 (오타 검수용)" aria-label="음성 읽기">
               <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -411,6 +420,11 @@
             <button type="button" class="btn btn-secondary btn-xs" id="hintRetryContrastBtn">선명화 재추출</button>
             <button type="button" class="btn btn-primary btn-xs" id="hintSwitchGeminiBtn">Gemini 전환</button>
           </div>
+        </div>
+
+        <!-- Split-Screen Photo Proofreading Strip (especially handy on phone & iPad) -->
+        <div class="photo-compare-pane hidden" id="photoComparePane">
+          <img id="comparePhotoImg" alt="원본 책 페이지 대조 미리보기" />
         </div>
 
         <div class="result-editor-wrap">
