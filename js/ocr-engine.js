@@ -414,97 +414,86 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
     onProgress({ percent: 74, label: '한글·한자 혼용 구간 정밀 복원 중...' });
   }
 
-  // ---- Pass 1: Fill empty parentheses "()" using interior boxes between '(' and ')' ----
+  // ---- Pass 1: Fill empty parentheses "()" — FULL-LINE first so adjacent glyphs like 大/國 never clip ----
   if (parenJobs.length > 0) {
-    const parenBoxes = [];
-    const parenMeta = [];
+    const fullLineRes = await hanjaService.recognizeBoxes(
+      canvas,
+      parenJobs.map((j) => j.item.box)
+    );
+    const interiorFallbackJobs = [];
 
-    for (const job of parenJobs) {
-      const chunks = segmentLineBoxIntoChunks(canvas, job.item.box);
-      const bracketIndices = [];
-      for (let i = 0; i < chunks.length; i++) {
-        if (chunks[i].isBracket) bracketIndices.push(i);
-      }
+    for (let i = 0; i < parenJobs.length; i++) {
+      const job = parenJobs[i];
+      const fullText = fullLineRes[i]?.text || '';
+      const groupMatches = [
+        ...fullText.matchAll(/[(\[「『（]([^()\[\]（）]*[\u4E00-\u9FFF][^()\[\]（）]*)[)\]」』）0O]/g),
+      ];
+      const fills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
 
-      const interiorBoxes = [];
-      for (let b = 0; b + 1 < bracketIndices.length; b++) {
-        const openIdx = bracketIndices[b];
-        const closeIdx = bracketIndices[b + 1];
-        if (closeIdx > openIdx + 1) {
-          const innerChunks = chunks.slice(openIdx + 1, closeIdx);
-          const x0 = innerChunks[0].box.x;
-          const last = innerChunks[innerChunks.length - 1].box;
-          const x1 = last.x + last.width;
-          const y0 = innerChunks[0].box.y;
-          const h = innerChunks[0].box.height;
-          interiorBoxes.push({ x: x0, y: y0, width: Math.max(4, x1 - x0), height: h });
-          b++;
-        }
-      }
-
-      if (interiorBoxes.length > 0) {
-        const startIdx = parenBoxes.length;
-        for (const ib of interiorBoxes) parenBoxes.push(ib);
-        parenMeta.push({ job, startIdx, count: interiorBoxes.length, mode: 'interior' });
+      if (fills.length >= job.emptyParenCount) {
+        let fillIdx = 0;
+        job.item.text = job.item.text.replace(/\(\s*\)/g, (match) => {
+          if (fillIdx < fills.length) return `(${fills[fillIdx++]})`;
+          return match;
+        });
       } else {
-        const startIdx = parenBoxes.length;
-        parenBoxes.push(job.item.box);
-        parenMeta.push({ job, startIdx, count: 1, mode: 'fullLine' });
+        interiorFallbackJobs.push({ job, partialFills: fills });
       }
     }
 
-    if (parenBoxes.length > 0) {
-      const hanjaParenRes = await hanjaService.recognizeBoxes(canvas, parenBoxes);
-      const fallbackJobs = [];
+    // Interior-crop fallback if full-line regex missed a bracket
+    if (interiorFallbackJobs.length > 0) {
+      const parenBoxes = [];
+      const parenMeta = [];
 
-      for (const meta of parenMeta) {
-        let hanjaFills = [];
-        if (meta.mode === 'interior') {
-          for (let i = 0; i < meta.count; i++) {
-            const res = hanjaParenRes[meta.startIdx + i];
-            const clean = extractCleanHanjaRun(res?.text || '');
-            if (clean && (res?.confidence || 0) >= 0.58) {
-              hanjaFills.push(clean);
-            }
-          }
-          if (hanjaFills.length < meta.job.emptyParenCount) {
-            fallbackJobs.push(meta.job);
-            continue;
-          }
-        } else {
-          const fullText = hanjaParenRes[meta.startIdx]?.text || '';
-          const groupMatches = [...fullText.matchAll(/\(([^()]*[\u4E00-\u9FFF][^()]*)\)/g)];
-          hanjaFills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
+      for (const { job, partialFills } of interiorFallbackJobs) {
+        const chunks = segmentLineBoxIntoChunks(canvas, job.item.box);
+        const bracketIndices = [];
+        for (let i = 0; i < chunks.length; i++) {
+          if (chunks[i].isBracket) bracketIndices.push(i);
         }
 
-        if (hanjaFills.length > 0) {
-          let fillIdx = 0;
-          meta.job.item.text = meta.job.item.text.replace(/\(\s*\)/g, (match) => {
-            if (fillIdx < hanjaFills.length) {
-              return `(${hanjaFills[fillIdx++]})`;
-            }
-            return match;
-          });
+        const interiorBoxes = [];
+        for (let b = 0; b + 1 < bracketIndices.length; b++) {
+          const openIdx = bracketIndices[b];
+          const closeIdx = bracketIndices[b + 1];
+          if (closeIdx > openIdx + 1) {
+            const innerChunks = chunks.slice(openIdx + 1, closeIdx);
+            const x0 = innerChunks[0].box.x;
+            const last = innerChunks[innerChunks.length - 1].box;
+            const x1 = last.x + last.width;
+            const y0 = innerChunks[0].box.y;
+            const h = innerChunks[0].box.height;
+            interiorBoxes.push({ x: x0, y: y0, width: Math.max(4, x1 - x0), height: h });
+            b++;
+          }
         }
+
+        const startIdx = parenBoxes.length;
+        for (const ib of interiorBoxes) parenBoxes.push(ib);
+        parenMeta.push({ job, partialFills, startIdx, count: interiorBoxes.length });
       }
 
-      // Full-line fallback when a parenthesis was touching an adjacent glyph (e.g. "대한민국(大韓民國)")
-      if (fallbackJobs.length > 0) {
-        const fbRes = await hanjaService.recognizeBoxes(
-          canvas,
-          fallbackJobs.map((j) => j.item.box)
-        );
-        for (let i = 0; i < fallbackJobs.length; i++) {
-          const fullText = fbRes[i]?.text || '';
-          const groupMatches = [...fullText.matchAll(/[(\[「『]([^()\[\]]*[\u4E00-\u9FFF][^()\[\]]*)[)\]」』0O]/g)];
-          const fills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
-          if (fills.length > 0) {
-            let fillIdx = 0;
-            fallbackJobs[i].item.text = fallbackJobs[i].item.text.replace(/\(\s*\)/g, (match) => {
-              if (fillIdx < fills.length) return `(${fills[fillIdx++]})`;
-              return match;
-            });
+      const hanjaParenRes =
+        parenBoxes.length > 0 ? await hanjaService.recognizeBoxes(canvas, parenBoxes) : [];
+
+      for (const meta of parenMeta) {
+        const interiorFills = [];
+        for (let i = 0; i < meta.count; i++) {
+          const res = hanjaParenRes[meta.startIdx + i];
+          const clean = extractCleanHanjaRun(res?.text || '');
+          if (clean && (res?.confidence || 0) >= 0.58) {
+            interiorFills.push(clean);
           }
+        }
+        const bestFills =
+          interiorFills.length >= meta.partialFills.length ? interiorFills : meta.partialFills;
+        if (bestFills.length > 0) {
+          let fillIdx = 0;
+          meta.job.item.text = meta.job.item.text.replace(/\(\s*\)/g, (match) => {
+            if (fillIdx < bestFills.length) return `(${bestFills[fillIdx++]})`;
+            return match;
+          });
         }
       }
     }
@@ -529,13 +518,20 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
     }
 
     if (stemBoxes.length > 0) {
-      const [korStemRes, hanjaStemRes] = await Promise.all([
+      const [korStemRes, hanjaStemRes, fullOrphanHanjaRes] = await Promise.all([
         korService.recognizeBoxes(canvas, stemBoxes),
         hanjaService.recognizeBoxes(canvas, stemBoxes),
+        hanjaService.recognizeBoxes(
+          canvas,
+          stemMeta.map((m) => m.job.item.box)
+        ),
       ]);
 
-      for (const meta of stemMeta) {
+      for (let mIdx = 0; mIdx < stemMeta.length; mIdx++) {
+        const meta = stemMeta[mIdx];
         const lineBox = meta.job.item.box;
+        const fullHanjaLineText = fullOrphanHanjaRes[mIdx]?.text || '';
+        const fullHanjaRuns = fullHanjaLineText.match(/[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]{2,}/g) || [];
         const verifiedStems = [];
 
         for (let i = 0; i < meta.chunks.length; i++) {
@@ -552,7 +548,6 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
 
           if (isGenuineHanjaStem) {
             const relPos = (ch.box.x + ch.box.width - lineBox.x) / Math.max(1, lineBox.width);
-            // Merge consecutive Hanja chunks if a multi-radical character split them (e.g. "溫故" + "知新")
             const prevStem = verifiedStems[verifiedStems.length - 1];
             if (prevStem && prevStem.chunkIdx === i - 1) {
               prevStem.hanja += hClean;
@@ -561,6 +556,16 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
             } else {
               verifiedStems.push({ hanja: hClean, relPos, chunkIdx: i });
             }
+          }
+        }
+
+        // Expand any partial stem (e.g. "溫故") to its full contiguous Hanja run ("溫故知新") from full-line context
+        for (const stem of verifiedStems) {
+          const expanded = fullHanjaRuns.find(
+            (run) => run.length > stem.hanja.length && run.length <= stem.hanja.length + 4 && run.includes(stem.hanja)
+          );
+          if (expanded) {
+            stem.hanja = expanded;
           }
         }
 

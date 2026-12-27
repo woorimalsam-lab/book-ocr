@@ -24,6 +24,7 @@ import {
 } from './ocr-engine.js';
 import { convertPdfFileToImages } from './pdf-loader.js';
 import { generateQrSvg } from './qrcode.js';
+import { generateQuoteCardBlob } from './quote-card.js';
 import {
   buildCombinedDocument,
   cleanBookText,
@@ -111,6 +112,7 @@ const els = {
   batchProgressPct: document.getElementById('batchProgressPct'),
   batchProgressBar: document.getElementById('batchProgressBar'),
   cancelOcrBtn: document.getElementById('cancelOcrBtn'),
+  extractPendingBtn: document.getElementById('extractPendingBtn'),
   extractAllBtn: document.getElementById('extractAllBtn'),
 
   activePageMeta: document.getElementById('activePageMeta'),
@@ -141,6 +143,7 @@ const els = {
   brightnessValue: document.getElementById('brightnessValue'),
   applySettingsAllBtn: document.getElementById('applySettingsAllBtn'),
 
+  resultPanel: document.getElementById('resultPanel'),
   tabSingleBtn: document.getElementById('tabSingleBtn'),
   tabCombinedBtn: document.getElementById('tabCombinedBtn'),
   extractedCountBadge: document.getElementById('extractedCountBadge'),
@@ -183,6 +186,7 @@ const els = {
   saveToLibraryBtn: document.getElementById('saveToLibraryBtn'),
   shareTextBtn: document.getElementById('shareTextBtn'),
   copyQuoteBtn: document.getElementById('copyQuoteBtn'),
+  downloadCardBtn: document.getElementById('downloadCardBtn'),
   copyTextBtn: document.getElementById('copyTextBtn'),
   downloadTxtBtn: document.getElementById('downloadTxtBtn'),
   printPdfBtn: document.getElementById('printPdfBtn'),
@@ -336,6 +340,7 @@ function updateComparePhotoPreview() {
   const page = getActivePage();
   const visible = state.comparePhotoMode && state.viewMode === 'single' && Boolean(page);
   els.photoComparePane.classList.toggle('hidden', !visible);
+  els.resultPanel.classList.toggle('comparing-photo', visible);
   els.comparePhotoBtn.classList.toggle('active-toggle', visible);
   if (!visible) return;
   try {
@@ -1075,8 +1080,12 @@ async function handleExtractCurrent() {
   }
 }
 
-async function handleExtractAll() {
-  if (state.pages.length === 0 || state.isProcessing) return;
+async function handleExtractAll({ onlyPending = false } = {}) {
+  const targetPages = onlyPending
+    ? state.pages.filter((p) => p.status !== 'done' || !p.text.trim())
+    : state.pages;
+
+  if (targetPages.length === 0 || state.isProcessing) return;
 
   if (state.engine === 'gemini' && !state.geminiApiKey.trim()) {
     showToast('AI 고정밀 모드를 사용하려면 Gemini API 키를 입력해 주세요.', 'error');
@@ -1092,14 +1101,14 @@ async function handleExtractAll() {
 
   let successCount = 0;
   let canceled = false;
-  const total = state.pages.length;
+  const total = targetPages.length;
 
   for (let i = 0; i < total; i++) {
     if (state.cancelRequested) {
       canceled = true;
       break;
     }
-    const page = state.pages[i];
+    const page = targetPages[i];
     state.activePageId = page.id;
     renderEditor();
     const ok = await extractPage(page, { current: i + 1, total });
@@ -1110,7 +1119,7 @@ async function handleExtractAll() {
   state.cancelRequested = false;
   els.cancelOcrBtn.classList.add('hidden');
   setProgress(false);
-  if (total > 1 && successCount > 0) {
+  if (state.pages.length > 1 && successCount > 0) {
     state.viewMode = 'combined';
   }
   renderAll();
@@ -1179,6 +1188,15 @@ function renderControlsDisabled() {
   const page = getActivePage();
   const busy = state.isProcessing;
 
+  const doneCount = state.pages.filter((p) => p.status === 'done' && p.text.trim()).length;
+  const pendingCount = state.pages.length - doneCount;
+  const showPendingBtn = doneCount > 0 && pendingCount > 0;
+  els.extractPendingBtn.classList.toggle('hidden', !showPendingBtn);
+  els.extractPendingBtn.disabled = !showPendingBtn || busy;
+  if (showPendingBtn) {
+    els.extractPendingBtn.textContent = `미완료만 추출 (${pendingCount}장)`;
+  }
+
   els.clearAllBtn.disabled = !hasPages || busy;
   els.extractAllBtn.disabled = !hasPages || busy;
   els.extractCurrentBtn.disabled = !page || busy;
@@ -1223,6 +1241,7 @@ function renderQueue() {
     const card = document.createElement('div');
     card.className = `page-card${page.id === state.activePageId ? ' active' : ''}`;
     card.dataset.id = page.id;
+    card.draggable = state.pages.length > 1 && !state.isProcessing;
 
     const engineTag = {
       paddle: 'PP-OCRv5',
@@ -1255,6 +1274,38 @@ function renderQueue() {
         </div>
       </div>
     `;
+
+    card.addEventListener('dragstart', (e) => {
+      card.classList.add('dragging');
+      e.dataTransfer?.setData('text/plain', page.id);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    });
+    card.addEventListener('dragend', () => {
+      card.classList.remove('dragging');
+      els.pageList.querySelectorAll('.drag-target').forEach((el) => el.classList.remove('drag-target'));
+    });
+    card.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (!card.classList.contains('dragging')) {
+        card.classList.add('drag-target');
+      }
+    });
+    card.addEventListener('dragleave', () => {
+      card.classList.remove('drag-target');
+    });
+    card.addEventListener('drop', (e) => {
+      e.preventDefault();
+      card.classList.remove('drag-target');
+      const draggedId = e.dataTransfer?.getData('text/plain');
+      if (!draggedId || draggedId === page.id) return;
+      const fromIdx = state.pages.findIndex((p) => p.id === draggedId);
+      const toIdx = state.pages.findIndex((p) => p.id === page.id);
+      if (fromIdx === -1 || toIdx === -1) return;
+      const [moved] = state.pages.splice(fromIdx, 1);
+      state.pages.splice(toIdx, 0, moved);
+      state.combinedOverrideText = null;
+      renderAll();
+    });
 
     card.addEventListener('click', (e) => {
       const actionBtn = e.target.closest('[data-action]');
@@ -1326,11 +1377,14 @@ function getDisplayedText() {
 
 function updateStats(text) {
   const s = computeTextStats(text);
-  els.textStats.textContent = `${s.charsWithSpaces.toLocaleString()}자 · 공백 제외 ${s.charsWithoutSpaces.toLocaleString()}자 · ${s.paragraphs}문단`;
+  const readMins = s.charsWithoutSpaces > 0 ? Math.max(1, Math.round(s.charsWithoutSpaces / 450)) : 0;
+  const readLabel = readMins > 0 ? ` · 약 ${readMins}분 읽기` : '';
+  els.textStats.textContent = `${s.charsWithSpaces.toLocaleString()}자 · 공백 제외 ${s.charsWithoutSpaces.toLocaleString()}자 · ${s.paragraphs}문단${readLabel}`;
 
   const hasText = text.trim().length > 0;
   els.saveToLibraryBtn.disabled = !hasText;
   els.copyQuoteBtn.disabled = !hasText;
+  els.downloadCardBtn.disabled = !hasText;
   els.copyTextBtn.disabled = !hasText;
   els.downloadTxtBtn.disabled = !hasText;
   els.printPdfBtn.disabled = !hasText;
@@ -1824,7 +1878,8 @@ function bindEvents() {
 
   // OCR Actions
   els.extractCurrentBtn.addEventListener('click', handleExtractCurrent);
-  els.extractAllBtn.addEventListener('click', handleExtractAll);
+  els.extractPendingBtn.addEventListener('click', () => handleExtractAll({ onlyPending: true }));
+  els.extractAllBtn.addEventListener('click', () => handleExtractAll({ onlyPending: false }));
   els.cancelOcrBtn.addEventListener('click', () => {
     if (!state.isProcessing) return;
     state.cancelRequested = true;
@@ -1977,6 +2032,32 @@ function bindEvents() {
     const formatted = `“${text}”${cite}${noteLine}`;
     await copyToClipboard(formatted);
     showToast('출처 포함 인용구 형식으로 복사했습니다.', 'success');
+  });
+
+  els.downloadCardBtn.addEventListener('click', async () => {
+    const text = els.resultTextarea.value.trim();
+    if (!text) return;
+    try {
+      const theme = document.documentElement.getAttribute('data-theme') || 'light';
+      const blob = await generateQuoteCardBlob({
+        text,
+        title: els.bookTitleInput.value.trim(),
+        pageRef: els.bookPageInput.value.trim(),
+        note: els.readingNoteInput.value.trim(),
+        theme,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = makeExportFilename('png');
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast('독서 인용 카드 이미지(.png)로 저장했습니다.', 'success');
+    } catch (err) {
+      showToast(err?.message || '인용 카드를 생성하지 못했습니다.', 'error');
+    }
   });
 
   els.copyTextBtn.addEventListener('click', async () => {

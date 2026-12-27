@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bookscan-ocr-v15';
+const CACHE_NAME = 'bookscan-ocr-v16';
 const APP_SHELL = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const APP_SHELL = [
   './js/ocr-engine.js',
   './js/pdf-loader.js',
   './js/qrcode.js',
+  './js/quote-card.js',
   './js/text-cleaner.js',
   './manifest.webmanifest',
   './icons/icon.svg',

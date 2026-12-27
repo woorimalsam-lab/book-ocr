@@ -171,14 +171,19 @@
               <div class="progress-bar" id="batchProgressBar" style="width: 0%"></div>
             </div>
           </div>
-          <button type="button" class="btn btn-primary btn-full" id="extractAllBtn" disabled>
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="4 7 4 4 20 4 20 7" />
-              <line x1="9" y1="20" x2="15" y2="20" />
-              <line x1="12" y1="4" x2="12" y2="20" />
-            </svg>
-            전체 페이지 글자 추출
-          </button>
+          <div class="queue-footer-btns">
+            <button type="button" class="btn btn-soft btn-full hidden" id="extractPendingBtn" disabled>
+              미완료만 추출
+            </button>
+            <button type="button" class="btn btn-primary btn-full" id="extractAllBtn" disabled>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="4 7 4 4 20 4 20 7" />
+                <line x1="9" y1="20" x2="15" y2="20" />
+                <line x1="12" y1="4" x2="12" y2="20" />
+              </svg>
+              전체 페이지 글자 추출
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -300,7 +305,7 @@
       </section>
 
       <!-- Right Column: Extracted Text & Cleanup -->
-      <section class="panel result-panel" data-panel="result">
+      <section class="panel result-panel" id="resultPanel" data-panel="result">
         <div class="panel-header">
           <div class="tabs" role="tablist">
             <button type="button" class="tab-btn active" id="tabSingleBtn" role="tab" aria-selected="true">
@@ -445,6 +450,9 @@
             <button type="button" class="btn btn-secondary btn-sm hidden" id="shareTextBtn" disabled>공유</button>
             <button type="button" class="btn btn-secondary btn-sm" id="copyQuoteBtn" disabled title="책 제목 출처와 함께 인용구 복사">
               인용 복사
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="downloadCardBtn" disabled title="예쁜 독서 인용 카드 이미지(.png)로 저장">
+              카드 PNG
             </button>
             <button type="button" class="btn btn-secondary btn-sm" id="copyTextBtn" disabled>복사</button>
             <button type="button" class="btn btn-secondary btn-sm" id="downloadTxtBtn" disabled>.txt</button>

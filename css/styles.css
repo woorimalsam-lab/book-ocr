@@ -575,6 +575,16 @@ body {
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
+.page-card.dragging {
+  opacity: 0.45;
+  transform: scale(0.98);
+}
+
+.page-card.drag-target {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
 .page-thumb-wrap {
   position: relative;
   width: 48px;
@@ -623,14 +633,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   margin-top: 4px;
+  flex-wrap: wrap;
 }
 
 .status-pill {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  padding: 1px 7px;
+  padding: 1px 6px;
   border-radius: 999px;
   background: var(--surface-alt);
   color: var(--text-muted);
@@ -693,6 +704,12 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.queue-footer-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .progress-wrap {
@@ -955,7 +972,7 @@ body {
 .tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -965,6 +982,7 @@ body {
   padding: 5px 10px;
   border-radius: 8px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
 
@@ -1510,11 +1528,11 @@ body {
   pointer-events: none;
 }
 
-/* Toast Notifications */
+/* Toast Notifications (Top-right below header so bottom export buttons are never obstructed) */
 .toast-container {
   position: fixed;
-  bottom: 20px;
-  right: 20px;
+  top: 68px;
+  right: 18px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1696,6 +1714,31 @@ body {
     font-size: 16px;
   }
 
+  .result-panel .panel-header {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .result-panel .tab-btn {
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+
+  /* Ensure comfortable split height on smartphones when comparing photo & text */
+  .result-panel.comparing-photo .book-meta-wrap {
+    display: none;
+  }
+
+  .result-panel.comparing-photo .photo-compare-pane {
+    max-height: 26dvh;
+    min-height: 96px;
+  }
+
+  .result-panel.comparing-photo .result-editor-wrap {
+    min-height: 150px;
+  }
+
   .result-textarea {
     padding: 14px;
     line-height: 1.75;
@@ -1703,14 +1746,19 @@ body {
 
   .result-footer {
     padding: 8px 10px;
+    gap: 6px;
   }
 
   .export-actions {
     width: 100%;
-    justify-content: flex-end;
+    justify-content: flex-start;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
   }
 
   .toast-container {
+    top: auto;
     bottom: 76px;
     right: 12px;
     left: 12px;
