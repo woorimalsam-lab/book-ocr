@@ -239,37 +239,61 @@ export function segmentLineBoxIntoChunks(canvas, box) {
   let curCells = [];
   let curSpaceBefore = false;
 
-  const makeBox = (cellList) => {
-    const padX = Math.max(2, Math.round(bh * 0.12));
-    const x0 = Math.max(0, bx + cellList[0].x0 - padX);
-    const x1 = Math.min(canvas.width, bx + cellList[cellList.length - 1].x1 + 1 + padX);
+  const padY = Math.max(3, Math.round(bh * 0.18));
+  const paddedY0 = Math.max(0, by - padY);
+  const paddedY1 = Math.min(canvas.height, by + bh + padY);
+  const paddedH = Math.max(bh, paddedY1 - paddedY0);
+
+  const makeBox = (cellList, prevCellRight = null, nextCellLeft = null) => {
+    const first = cellList[0];
+    const last = cellList[cellList.length - 1];
+    const maxPadX = Math.max(3, Math.round(bh * 0.22));
+    // Pad horizontally into available whitespace without bleeding into adjacent characters
+    const availLeft = prevCellRight === null ? maxPadX : Math.max(1, Math.floor((first.x0 - prevCellRight) / 2));
+    const availRight = nextCellLeft === null ? maxPadX : Math.max(1, Math.floor((nextCellLeft - last.x1) / 2));
+    const leftPad = Math.min(maxPadX, availLeft);
+    const rightPad = Math.min(maxPadX, availRight);
+
+    const x0 = Math.max(0, bx + first.x0 - leftPad);
+    const x1 = Math.min(canvas.width, bx + last.x1 + 1 + rightPad);
     return {
       x: x0,
-      y: by,
+      y: paddedY0,
       width: Math.max(4, x1 - x0),
-      height: bh,
+      height: paddedH,
     };
   };
 
-  const flushChunk = () => {
+  const flushChunk = (prevCellRight, nextCellLeft) => {
     if (curCells.length === 0) return;
+    const chunkCells = curCells;
     chunks.push({
-      cells: curCells,
-      box: makeBox(curCells),
+      cells: chunkCells,
+      box: makeBox(chunkCells, prevCellRight, nextCellLeft),
       spaceBefore: curSpaceBefore,
-      isBracket: curCells.length === 1 && curCells[0].isBracketLike,
+      isBracket: chunkCells.length === 1 && chunkCells[0].isBracketLike,
+      makeSubBox: (startIdx, endIdx) => {
+        const sub = chunkCells.slice(startIdx, endIdx);
+        const pRight = startIdx > 0 ? chunkCells[startIdx - 1].x1 : prevCellRight;
+        const nLeft = endIdx < chunkCells.length ? chunkCells[endIdx].x0 : nextCellLeft;
+        return makeBox(sub, pRight, nLeft);
+      },
     });
     curCells = [];
   };
 
+  let chunkPrevRight = null;
   for (let i = 0; i < cells.length; i++) {
     const c = cells[i];
+    const nextLeft = i + 1 < cells.length ? cells[i + 1].x0 : null;
     if (c.isBracketLike) {
-      flushChunk();
+      flushChunk(chunkPrevRight, c.x0);
       const gap = i > 0 ? c.x0 - cells[i - 1].x1 - 1 : 0;
       curSpaceBefore = i > 0 && gap >= bh * 0.24;
+      chunkPrevRight = i > 0 ? cells[i - 1].x1 : null;
       curCells = [c];
-      flushChunk();
+      flushChunk(chunkPrevRight, nextLeft);
+      chunkPrevRight = c.x1;
       continue;
     }
 
@@ -277,25 +301,23 @@ export function segmentLineBoxIntoChunks(canvas, box) {
       const gap = i > 0 ? c.x0 - cells[i - 1].x1 - 1 : 0;
       const prevWasBracket = i > 0 && cells[i - 1].isBracketLike;
       curSpaceBefore = i > 0 && !prevWasBracket && gap >= bh * 0.24;
+      chunkPrevRight = i > 0 ? cells[i - 1].x1 : null;
       curCells.push(c);
     } else {
       const prev = curCells[curCells.length - 1];
       const gap = c.x0 - prev.x1 - 1;
       if (gap >= bh * 0.24) {
-        flushChunk();
+        flushChunk(chunkPrevRight, c.x0);
         curSpaceBefore = true;
+        chunkPrevRight = prev.x1;
         curCells = [c];
       } else {
         curCells.push(c);
       }
     }
   }
-  flushChunk();
+  flushChunk(chunkPrevRight, null);
 
-  // Attach sub-box helper for stem+particle splitting
-  for (const ch of chunks) {
-    ch.makeSubBox = (startIdx, endIdx) => makeBox(ch.cells.slice(startIdx, endIdx));
-  }
   return chunks;
 }
 
@@ -326,31 +348,28 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
   const flatItems = [];
   for (const lineItems of lines || []) {
     for (const item of lineItems || []) {
-      flatItems.push(item);
+      if (item && item.box && item.box.width >= 12 && item.box.height >= 8) {
+        flatItems.push(item);
+      }
     }
   }
 
-  // Identify boxes where Korean model isn't super confident (likely contains Hanja)
-  const suspectItems = flatItems.filter((item) => {
-    const conf = typeof item.confidence === 'number' ? item.confidence : 0;
-    const text = (item.text || '').trim();
-    return conf < 0.91 || !text || /[?□■]/.test(text);
-  });
+  if (flatItems.length === 0) return lines;
 
-  if (suspectItems.length === 0) return lines;
-
+  // NOTE: V5_KOREAN_MOBILE_MODEL skips unknown Hanja silently (emitting CTC blanks with
+  // high confidence on surrounding Hangul, e.g. "군자()는" at 0.95 confidence).
+  // Therefore in kor+hanja mode we inspect every line's visual chunks to catch skipped Hanja too.
   const hanjaService = await getOrCreateHanjaService(mod, onProgress);
 
   if (onProgress) {
-    onProgress({ percent: 74, label: '한글·한자 혼용 구간 정밀 분석 중...' });
+    onProgress({ percent: 72, label: '한글·한자 혼용 구간 정밀 분석 중...' });
   }
 
-  // Segment each suspect line box into word/parenthesis chunks
   const segmentedMap = new Map();
   const allChunkBoxes = [];
   const chunkMeta = [];
 
-  for (const item of suspectItems) {
+  for (const item of flatItems) {
     const chunks = segmentLineBoxIntoChunks(canvas, item.box);
     if (chunks.length === 0) continue;
     segmentedMap.set(item, chunks);
@@ -367,7 +386,6 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
     hanjaService.recognizeBoxes(canvas, allChunkBoxes),
   ]);
 
-  // First-pass choice per chunk + queue mixed stem+particle chunks (e.g. "溫故知新의")
   const mixedSplitJobs = [];
   for (const meta of chunkMeta) {
     const kRes = korChunkRes[meta.index] || { text: '', confidence: 0 };
@@ -376,12 +394,16 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
     const hText = (hRes.text || '').trim();
     const kConf = kRes.confidence || 0;
     const hConf = hRes.confidence || 0;
+    const nCells = meta.chunk.cells.length;
 
     let chosenText = kText;
     let chosenConf = kConf;
 
+    const kStripped = kText.replace(/[\s()\[\]「」『』,.!?;:·\-]/g, '');
+    const hHasHanja = HANJA_RE.test(hText);
+    const kHasLatinWord = /[a-zA-Z]{2,}/.test(kText);
+
     if (meta.chunk.isBracket) {
-      // Preserve crisp parentheses/brackets
       const bracketCand = /^[()\[\]「」『』《》〈〉]$/.test(hText)
         ? hText
         : /^[()\[\]「」『』《》〈〉]$/.test(kText)
@@ -391,10 +413,18 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
             : hText;
       chosenText = bracketCand;
       chosenConf = Math.max(kConf, hConf);
-    } else if (HANJA_RE.test(hText) && hConf >= 0.62 && hConf > kConf + 0.03) {
+    } else if (!kStripped && hHasHanja && hConf >= 0.62) {
+      // Korean model emitted blank because the chunk is pure Hanja (e.g. "君子", "和而不同", "大韓民國")
       chosenText = hText;
       chosenConf = hConf;
-    } else if (!kText && hText && hConf >= 0.55) {
+    } else if (
+      hHasHanja &&
+      !kHasLatinWord &&
+      hConf >= 0.84 &&
+      (kConf < 0.86 || kStripped.length < nCells) &&
+      hConf > kConf + 0.05
+    ) {
+      // Hanja model is strongly confident while Korean model dropped glyphs or struggled
       chosenText = hText;
       chosenConf = hConf;
     }
@@ -402,18 +432,29 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
     meta.chunk.resolvedText = chosenText;
     meta.chunk.resolvedConf = chosenConf;
 
-    // If neither model was highly confident on a multi-character word, it may be Hanja+Hangul touching
-    // directly without a space (e.g., "溫故知新의", "大韓民國은", "溫故知新으로")
-    const nCells = meta.chunk.cells.length;
-    if (!meta.chunk.isBracket && nCells >= 2 && Math.max(kConf, hConf) < 0.90) {
-      const splitPoints = [nCells - 1];
-      if (nCells >= 3) splitPoints.push(nCells - 2);
-      if (nCells >= 4) splitPoints.push(1);
-      mixedSplitJobs.push({ chunk: meta.chunk, splitPoints, baseConf: chosenConf });
+    // Detect touching Hanja+Hangul inside one word (e.g. "溫故知新의", "溫故知新과", "大韓民國은"):
+    // Korean model skips the Hanja prefix, so kStripped.length < nCells even if kConf is high!
+    const skippedGlyphs = !kHasLatinWord && kStripped.length > 0 && kStripped.length < nCells;
+    const uncertainMixed = !kHasLatinWord && Math.max(kConf, hConf) < 0.90;
+
+    if (!meta.chunk.isBracket && nCells >= 2 && (skippedGlyphs || uncertainMixed)) {
+      const splitSet = new Set();
+      if (skippedGlyphs && nCells - kStripped.length >= 1 && nCells - kStripped.length < nCells) {
+        splitSet.add(nCells - kStripped.length);
+      }
+      splitSet.add(nCells - 1);
+      if (nCells >= 3) splitSet.add(nCells - 2);
+      if (nCells >= 4) splitSet.add(1);
+      mixedSplitJobs.push({
+        chunk: meta.chunk,
+        splitPoints: Array.from(splitSet),
+        baseConf: chosenConf,
+        skippedGlyphs,
+      });
     }
   }
 
-  // Second pass: resolve touching Hanja+Hangul words (e.g. 溫故知新 + 의)
+  // Second pass: resolve touching Hanja+Hangul words (e.g. 溫故知新 + 의 / 溫故知新 + 과)
   if (mixedSplitJobs.length > 0) {
     const splitBoxes = [];
     const jobEntries = [];
@@ -421,55 +462,59 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
       const n = job.chunk.cells.length;
       const candidates = [];
       for (const sp of job.splitPoints) {
+        if (sp <= 0 || sp >= n) continue;
         const leftIdx = splitBoxes.length;
         splitBoxes.push(job.chunk.makeSubBox(0, sp));
         const rightIdx = splitBoxes.length;
         splitBoxes.push(job.chunk.makeSubBox(sp, n));
         candidates.push({ leftIdx, rightIdx });
       }
-      jobEntries.push({ job, candidates });
+      if (candidates.length > 0) jobEntries.push({ job, candidates });
     }
 
-    const [korSplitRes, hanjaSplitRes] = await Promise.all([
-      korService.recognizeBoxes(canvas, splitBoxes),
-      hanjaService.recognizeBoxes(canvas, splitBoxes),
-    ]);
+    if (splitBoxes.length > 0) {
+      const [korSplitRes, hanjaSplitRes] = await Promise.all([
+        korService.recognizeBoxes(canvas, splitBoxes),
+        hanjaService.recognizeBoxes(canvas, splitBoxes),
+      ]);
 
-    for (const { job, candidates } of jobEntries) {
-      let bestText = job.chunk.resolvedText;
-      let bestScore = job.baseConf;
+      for (const { job, candidates } of jobEntries) {
+        let bestText = job.chunk.resolvedText;
+        let bestScore = job.skippedGlyphs ? 0.55 : job.baseConf;
 
-      for (const { leftIdx, rightIdx } of candidates) {
-        const lk = korSplitRes[leftIdx] || { text: '', confidence: 0 };
-        const lh = hanjaSplitRes[leftIdx] || { text: '', confidence: 0 };
-        const rk = korSplitRes[rightIdx] || { text: '', confidence: 0 };
-        const rh = hanjaSplitRes[rightIdx] || { text: '', confidence: 0 };
+        for (const { leftIdx, rightIdx } of candidates) {
+          const lk = korSplitRes[leftIdx] || { text: '', confidence: 0 };
+          const lh = hanjaSplitRes[leftIdx] || { text: '', confidence: 0 };
+          const rk = korSplitRes[rightIdx] || { text: '', confidence: 0 };
+          const rh = hanjaSplitRes[rightIdx] || { text: '', confidence: 0 };
 
-        // Candidate 1: Hanja stem + Korean particle (most common: 溫故知新의, 韓國은)
-        if (HANJA_RE.test(lh.text || '') && HANGUL_RE.test(rk.text || '')) {
-          const score = lh.confidence * 0.55 + rk.confidence * 0.45;
-          if (score > bestScore + 0.04 && lh.confidence >= 0.70 && rk.confidence >= 0.72) {
-            bestScore = score;
-            bestText = `${lh.text.trim()}${rk.text.trim()}`;
+          // Candidate 1: Hanja stem + Korean particle (溫故知新의, 溫故知新과, 韓國은)
+          if (HANJA_RE.test(lh.text || '') && HANGUL_RE.test(rk.text || '')) {
+            const score = lh.confidence * 0.55 + rk.confidence * 0.45;
+            if (score > bestScore + 0.03 && lh.confidence >= 0.72 && rk.confidence >= 0.72) {
+              bestScore = score;
+              bestText = `${lh.text.trim()}${rk.text.trim()}`;
+            }
+          }
+
+          // Candidate 2: Korean prefix + Hanja suffix
+          if (HANGUL_RE.test(lk.text || '') && HANJA_RE.test(rh.text || '')) {
+            const score = lk.confidence * 0.45 + rh.confidence * 0.55;
+            if (score > bestScore + 0.03 && lk.confidence >= 0.72 && rh.confidence >= 0.72) {
+              bestScore = score;
+              bestText = `${lk.text.trim()}${rh.text.trim()}`;
+            }
           }
         }
 
-        // Candidate 2: Korean prefix + Hanja suffix (e.g., 신漢文)
-        if (HANGUL_RE.test(lk.text || '') && HANJA_RE.test(rh.text || '')) {
-          const score = lk.confidence * 0.45 + rh.confidence * 0.55;
-          if (score > bestScore + 0.04 && lk.confidence >= 0.72 && rh.confidence >= 0.70) {
-            bestScore = score;
-            bestText = `${lk.text.trim()}${rh.text.trim()}`;
-          }
-        }
+        job.chunk.resolvedText = bestText;
+        job.chunk.resolvedConf = bestScore;
       }
-
-      job.chunk.resolvedText = bestText;
-      job.chunk.resolvedConf = bestScore;
     }
   }
 
-  // Reassemble each suspect item's text from its resolved chunks
+  // Reassemble each line ONLY if Hanja was actually detected inside it;
+  // pure Korean/English lines keep the untouched high-accuracy full-line PP-OCRv5 result!
   for (const [item, chunks] of segmentedMap.entries()) {
     let merged = '';
     let confSum = 0;
@@ -490,13 +535,10 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
       confSum += ch.resolvedConf || 0;
       confCount++;
     }
-    if (merged && confCount > 0) {
+    if (merged && confCount > 0 && HANJA_RE.test(merged)) {
       const newAvg = confSum / confCount;
-      // Apply fused result if it actually found Hanja or improved confidence
-      if (HANJA_RE.test(merged) || newAvg >= (item.confidence || 0)) {
-        item.text = merged;
-        item.confidence = Math.max(item.confidence || 0, newAvg);
-      }
+      item.text = merged;
+      item.confidence = Math.max(item.confidence || 0, newAvg);
     }
   }
 
@@ -590,10 +632,8 @@ export async function runPaddleOcr(canvas, options = {}, onProgress) {
 
   const recognizeOpts = {
     ...(unwarp ? { unwarp: true } : {}),
-    // Recover English inter-word spaces cleanly in mixed Korean+English / Hanja / English modes
-    ...(lang === 'kor+eng' || lang === 'kor+hanja' || lang === 'eng'
-      ? { spaceRecovery: true }
-      : {}),
+    // Keep spaceRecovery off for Korean models (enabling it splits Latin/Hangul letters like "Dig ita l")
+    ...(lang === 'eng' ? { spaceRecovery: true } : {}),
     ...(lang === 'kor+hanja' ? { strategy: 'per-box' } : {}),
   };
 

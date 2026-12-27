@@ -634,6 +634,7 @@ body {
   border-radius: 999px;
   background: var(--surface-alt);
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .status-pill.processing {
