@@ -455,15 +455,21 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
 
     if (parenBoxes.length > 0) {
       const hanjaParenRes = await hanjaService.recognizeBoxes(canvas, parenBoxes);
+      const fallbackJobs = [];
+
       for (const meta of parenMeta) {
         let hanjaFills = [];
         if (meta.mode === 'interior') {
           for (let i = 0; i < meta.count; i++) {
             const res = hanjaParenRes[meta.startIdx + i];
             const clean = extractCleanHanjaRun(res?.text || '');
-            if (clean && (res?.confidence || 0) >= 0.62) {
+            if (clean && (res?.confidence || 0) >= 0.58) {
               hanjaFills.push(clean);
             }
+          }
+          if (hanjaFills.length < meta.job.emptyParenCount) {
+            fallbackJobs.push(meta.job);
+            continue;
           }
         } else {
           const fullText = hanjaParenRes[meta.startIdx]?.text || '';
@@ -479,6 +485,26 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
             }
             return match;
           });
+        }
+      }
+
+      // Full-line fallback when a parenthesis was touching an adjacent glyph (e.g. "대한민국(大韓民國)")
+      if (fallbackJobs.length > 0) {
+        const fbRes = await hanjaService.recognizeBoxes(
+          canvas,
+          fallbackJobs.map((j) => j.item.box)
+        );
+        for (let i = 0; i < fallbackJobs.length; i++) {
+          const fullText = fbRes[i]?.text || '';
+          const groupMatches = [...fullText.matchAll(/[(\[「『]([^()\[\]]*[\u4E00-\u9FFF][^()\[\]]*)[)\]」』0O]/g)];
+          const fills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
+          if (fills.length > 0) {
+            let fillIdx = 0;
+            fallbackJobs[i].item.text = fallbackJobs[i].item.text.replace(/\(\s*\)/g, (match) => {
+              if (fillIdx < fills.length) return `(${fills[fillIdx++]})`;
+              return match;
+            });
+          }
         }
       }
     }
@@ -521,12 +547,20 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
 
           const isGenuineHanjaStem =
             hClean.length >= 2 &&
-            (hRes.confidence || 0) >= 0.78 &&
+            (hRes.confidence || 0) >= 0.76 &&
             (kClean.length === 0 || (kRes.confidence || 0) < 0.72 || kClean.length <= Math.floor(hClean.length / 2));
 
           if (isGenuineHanjaStem) {
             const relPos = (ch.box.x + ch.box.width - lineBox.x) / Math.max(1, lineBox.width);
-            verifiedStems.push({ hanja: hClean, relPos });
+            // Merge consecutive Hanja chunks if a multi-radical character split them (e.g. "溫故" + "知新")
+            const prevStem = verifiedStems[verifiedStems.length - 1];
+            if (prevStem && prevStem.chunkIdx === i - 1) {
+              prevStem.hanja += hClean;
+              prevStem.relPos = relPos;
+              prevStem.chunkIdx = i;
+            } else {
+              verifiedStems.push({ hanja: hClean, relPos, chunkIdx: i });
+            }
           }
         }
 
