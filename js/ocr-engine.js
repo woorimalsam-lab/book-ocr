@@ -190,12 +190,12 @@ export function reconstructTextFromBlocks(blocks, lang = 'kor') {
       if (OPENING_PUNCT_RE.test(prevText) || CLOSING_PUNCT_RE.test(token)) {
         joinWithSpace = false;
       } else if (isKorean && prevEndsHangul && curStartsHangul) {
-        // Real Korean word space is >= ~28% of a Hangul glyph width;
-        // Tesseract intra-word syllable splits have pixel gaps <= ~18% of glyph width.
-        joinWithSpace = gapRatio >= 0.23;
+        // Real Korean word space (spacebar + sidebearings) is >= ~34% of a Hangul glyph width;
+        // Intra-word gaps next to narrow-ink glyphs (이, 기, 리, 지, 사) can reach ~28%.
+        joinWithSpace = gapRatio >= 0.31;
       } else if (isKorean && (prevEndsHangul || curStartsHangul)) {
         // Hangul + number/punctuation/short Latin (e.g. "제 1 장" -> "제1장")
-        joinWithSpace = gapRatio >= 0.24;
+        joinWithSpace = gapRatio >= 0.30;
       } else {
         joinWithSpace = gapRatio >= 0.16;
       }
