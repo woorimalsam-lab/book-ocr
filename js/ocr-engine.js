@@ -420,7 +420,10 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
       canvas,
       parenJobs.map((j) => j.item.box)
     );
-    const interiorFallbackJobs = [];
+    // Compare full-line fills vs interior-crop fills and pick whichever captured MORE Hanja per slot
+    // (preserves "君子" when interior is sharper AND catches "大韓民國" when full-line avoids bracket clipping)
+    const parenBoxes = [];
+    const parenMeta = [];
 
     for (let i = 0; i < parenJobs.length; i++) {
       const job = parenJobs[i];
@@ -428,73 +431,65 @@ async function fuseKoreanAndHanjaLines(canvas, lines, korService, mod, onProgres
       const groupMatches = [
         ...fullText.matchAll(/[(\[「『（]([^()\[\]（）]*[\u4E00-\u9FFF][^()\[\]（）]*)[)\]」』）0O]/g),
       ];
-      const fills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
+      const fullFills = groupMatches.map((gm) => extractCleanHanjaRun(gm[1])).filter(Boolean);
 
-      if (fills.length >= job.emptyParenCount) {
-        let fillIdx = 0;
-        job.item.text = job.item.text.replace(/\(\s*\)/g, (match) => {
-          if (fillIdx < fills.length) return `(${fills[fillIdx++]})`;
-          return match;
-        });
-      } else {
-        interiorFallbackJobs.push({ job, partialFills: fills });
+      const chunks = segmentLineBoxIntoChunks(canvas, job.item.box);
+      const bracketIndices = [];
+      for (let ci = 0; ci < chunks.length; ci++) {
+        if (chunks[ci].isBracket) bracketIndices.push(ci);
       }
+
+      const interiorBoxes = [];
+      for (let b = 0; b + 1 < bracketIndices.length; b++) {
+        const openIdx = bracketIndices[b];
+        const closeIdx = bracketIndices[b + 1];
+        if (closeIdx > openIdx + 1) {
+          const innerChunks = chunks.slice(openIdx + 1, closeIdx);
+          const x0 = innerChunks[0].box.x;
+          const last = innerChunks[innerChunks.length - 1].box;
+          const x1 = last.x + last.width;
+          const y0 = innerChunks[0].box.y;
+          const h = innerChunks[0].box.height;
+          interiorBoxes.push({ x: x0, y: y0, width: Math.max(4, x1 - x0), height: h });
+          b++;
+        }
+      }
+
+      const startIdx = parenBoxes.length;
+      for (const ib of interiorBoxes) parenBoxes.push(ib);
+      parenMeta.push({ job, fullFills, startIdx, count: interiorBoxes.length });
     }
 
-    // Interior-crop fallback if full-line regex missed a bracket
-    if (interiorFallbackJobs.length > 0) {
-      const parenBoxes = [];
-      const parenMeta = [];
+    const hanjaParenRes =
+      parenBoxes.length > 0 ? await hanjaService.recognizeBoxes(canvas, parenBoxes) : [];
 
-      for (const { job, partialFills } of interiorFallbackJobs) {
-        const chunks = segmentLineBoxIntoChunks(canvas, job.item.box);
-        const bracketIndices = [];
-        for (let i = 0; i < chunks.length; i++) {
-          if (chunks[i].isBracket) bracketIndices.push(i);
+    for (const meta of parenMeta) {
+      const interiorFills = [];
+      for (let i = 0; i < meta.count; i++) {
+        const res = hanjaParenRes[meta.startIdx + i];
+        const clean = extractCleanHanjaRun(res?.text || '');
+        if (clean && (res?.confidence || 0) >= 0.58) {
+          interiorFills.push(clean);
         }
-
-        const interiorBoxes = [];
-        for (let b = 0; b + 1 < bracketIndices.length; b++) {
-          const openIdx = bracketIndices[b];
-          const closeIdx = bracketIndices[b + 1];
-          if (closeIdx > openIdx + 1) {
-            const innerChunks = chunks.slice(openIdx + 1, closeIdx);
-            const x0 = innerChunks[0].box.x;
-            const last = innerChunks[innerChunks.length - 1].box;
-            const x1 = last.x + last.width;
-            const y0 = innerChunks[0].box.y;
-            const h = innerChunks[0].box.height;
-            interiorBoxes.push({ x: x0, y: y0, width: Math.max(4, x1 - x0), height: h });
-            b++;
-          }
-        }
-
-        const startIdx = parenBoxes.length;
-        for (const ib of interiorBoxes) parenBoxes.push(ib);
-        parenMeta.push({ job, partialFills, startIdx, count: interiorBoxes.length });
       }
 
-      const hanjaParenRes =
-        parenBoxes.length > 0 ? await hanjaService.recognizeBoxes(canvas, parenBoxes) : [];
+      const slotCount = Math.max(meta.fullFills.length, interiorFills.length);
+      const bestFills = [];
+      for (let s = 0; s < slotCount; s++) {
+        const f = meta.fullFills[s] || '';
+        const intr = interiorFills[s] || '';
+        bestFills.push(intr.length >= f.length ? intr : f);
+      }
 
-      for (const meta of parenMeta) {
-        const interiorFills = [];
-        for (let i = 0; i < meta.count; i++) {
-          const res = hanjaParenRes[meta.startIdx + i];
-          const clean = extractCleanHanjaRun(res?.text || '');
-          if (clean && (res?.confidence || 0) >= 0.58) {
-            interiorFills.push(clean);
+      if (bestFills.length > 0) {
+        let fillIdx = 0;
+        meta.job.item.text = meta.job.item.text.replace(/\(\s*\)/g, (match) => {
+          if (fillIdx < bestFills.length && bestFills[fillIdx]) {
+            return `(${bestFills[fillIdx++]})`;
           }
-        }
-        const bestFills =
-          interiorFills.length >= meta.partialFills.length ? interiorFills : meta.partialFills;
-        if (bestFills.length > 0) {
-          let fillIdx = 0;
-          meta.job.item.text = meta.job.item.text.replace(/\(\s*\)/g, (match) => {
-            if (fillIdx < bestFills.length) return `(${bestFills[fillIdx++]})`;
-            return match;
-          });
-        }
+          fillIdx++;
+          return match;
+        });
       }
     }
   }
