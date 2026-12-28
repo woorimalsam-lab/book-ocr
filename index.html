@@ -444,20 +444,21 @@
         <div class="result-footer">
           <div class="stats-bar" id="textStats">0자 · 공백 제외 0자 · 0문단</div>
           <div class="export-actions">
-            <button type="button" class="btn btn-soft btn-sm" id="saveToLibraryBtn" disabled title="내 서재에 기록 보관">
+            <button type="button" class="btn btn-soft btn-xs" id="saveToLibraryBtn" disabled title="내 서재에 기록 보관">
               서재 저장
             </button>
-            <button type="button" class="btn btn-secondary btn-sm hidden" id="shareTextBtn" disabled>공유</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="copyQuoteBtn" disabled title="책 제목 출처와 함께 인용구 복사">
-              인용 복사
+            <button type="button" class="btn btn-secondary btn-xs hidden" id="shareTextBtn" disabled>공유</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="copyQuoteBtn" disabled title="책 제목 출처와 함께 인용구 복사 (일부 드래그 선택 시 선택 문장만)">
+              인용
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" id="downloadCardBtn" disabled title="예쁜 독서 인용 카드 이미지(.png)로 저장">
-              카드 PNG
+            <button type="button" class="btn btn-secondary btn-xs" id="downloadCardBtn" disabled title="인용 카드 미리보기 및 PNG 저장 (일부 드래그 선택 시 선택 문장만)">
+              카드
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" id="copyTextBtn" disabled>복사</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="downloadTxtBtn" disabled>.txt</button>
-            <button type="button" class="btn btn-secondary btn-sm" id="printPdfBtn" disabled title="깔끔한 독서 노트 형식으로 인쇄 또는 PDF 저장">PDF</button>
-            <button type="button" class="btn btn-primary btn-sm" id="downloadMdBtn" disabled>.md</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="copyTextBtn" disabled>복사</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="downloadTxtBtn" disabled>.txt</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="downloadDocBtn" disabled title="MS Word · 한컴오피스 한글에서 바로 열리는 문서 저장">Word</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="printPdfBtn" disabled title="깔끔한 독서 노트 형식으로 인쇄 또는 PDF 저장">PDF</button>
+            <button type="button" class="btn btn-primary btn-xs" id="downloadMdBtn" disabled>.md</button>
           </div>
         </div>
       </section>
@@ -489,6 +490,42 @@
         <span>추출 결과 <em class="mob-badge" id="mobResultCount">0</em></span>
       </button>
     </nav>
+  </div>
+
+  <!-- Quote Card Preview & Export Modal -->
+  <div class="modal-backdrop hidden" id="quoteCardModal" role="dialog" aria-modal="true" aria-labelledby="quoteCardModalTitle">
+    <div class="modal-card modal-card-studio">
+      <div class="modal-header">
+        <h3 id="quoteCardModalTitle">독서 인용 카드 만들기</h3>
+        <button type="button" class="btn btn-icon btn-sm" id="closeQuoteCardBtn" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="card-controls-row">
+          <div class="segmented segmented-xs" role="group" aria-label="카드 테마">
+            <button type="button" class="seg-btn active" data-card-theme="paper">종이</button>
+            <button type="button" class="seg-btn" data-card-theme="dark">다크</button>
+            <button type="button" class="seg-btn" data-card-theme="forest">숲</button>
+            <button type="button" class="seg-btn" data-card-theme="minimal">미니멀</button>
+          </div>
+          <div class="segmented segmented-xs" role="group" aria-label="카드 비율">
+            <button type="button" class="seg-btn active" data-card-ratio="auto">자동</button>
+            <button type="button" class="seg-btn" data-card-ratio="square">1:1</button>
+            <button type="button" class="seg-btn" data-card-ratio="portrait">4:5</button>
+          </div>
+        </div>
+        <div class="card-preview-stage">
+          <img id="quoteCardPreviewImg" alt="독서 인용 카드 미리보기" />
+        </div>
+        <p class="field-hint" id="quoteCardScopeHint">팁: 본문에서 원하는 문장만 드래그한 뒤 ‘카드’를 누르면 그 문장만 카드로 만들어집니다.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm hidden" id="shareCardImageBtn">이미지 공유</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-ghost btn-sm" id="cancelQuoteCardBtn">닫기</button>
+          <button type="button" class="btn btn-primary btn-sm" id="saveQuoteCardPngBtn">PNG 저장</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Reading Library Modal -->

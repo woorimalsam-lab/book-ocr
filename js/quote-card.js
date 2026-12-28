@@ -1,7 +1,50 @@
 /**
- * Editorial Book Quote Card PNG generator.
- * Renders extracted book quotes onto a share-ready 1080px-wide high-DPI archival paper card.
+ * Editorial Book Quote Card PNG generator with 4 themes and aspect ratio presets.
+ * Renders extracted book quotes onto a share-ready 1080px-wide high-DPI card.
  */
+
+const CARD_PALETTES = {
+  paper: {
+    bgTop: '#fbf8f2',
+    bgBottom: '#f0e7d8',
+    border: 'rgba(194, 89, 52, 0.34)',
+    innerBorder: 'rgba(31, 28, 25, 0.1)',
+    accent: '#c25934',
+    ink: '#211e1b',
+    muted: '#6c645a',
+    noteBg: 'rgba(194, 89, 52, 0.08)',
+  },
+  dark: {
+    bgTop: '#211e1b',
+    bgBottom: '#151311',
+    border: 'rgba(224, 118, 80, 0.38)',
+    innerBorder: 'rgba(243, 239, 233, 0.12)',
+    accent: '#e07650',
+    ink: '#f3efe9',
+    muted: '#b3aba0',
+    noteBg: 'rgba(255, 255, 255, 0.06)',
+  },
+  forest: {
+    bgTop: '#f1f5f1',
+    bgBottom: '#e1ebe2',
+    border: 'rgba(45, 92, 68, 0.36)',
+    innerBorder: 'rgba(27, 46, 36, 0.1)',
+    accent: '#2d5c44',
+    ink: '#1b2b22',
+    muted: '#52685b',
+    noteBg: 'rgba(45, 92, 68, 0.08)',
+  },
+  minimal: {
+    bgTop: '#ffffff',
+    bgBottom: '#f7f7f6',
+    border: 'rgba(30, 30, 30, 0.16)',
+    innerBorder: 'rgba(30, 30, 30, 0.06)',
+    accent: '#1f1c19',
+    ink: '#181818',
+    muted: '#6d6d6d',
+    noteBg: 'rgba(0, 0, 0, 0.04)',
+  },
+};
 
 function wrapParagraph(ctx, text, maxWidth) {
   const lines = [];
@@ -9,7 +52,6 @@ function wrapParagraph(ctx, text, maxWidth) {
   for (const ch of [...text]) {
     const test = current + ch;
     if (ctx.measureText(test).width > maxWidth && current.length > 0) {
-      // Avoid leaving a leading punctuation mark at the start of the next line
       if (/^[,.!?;:”’)\]」』]/.test(ch)) {
         lines.push(test.trimEnd());
         current = '';
@@ -28,67 +70,48 @@ function wrapParagraph(ctx, text, maxWidth) {
 }
 
 /**
- * Render a warm archival-paper (or dark-ink) Book Quote Card PNG Blob.
+ * Render a Book Quote Card PNG Blob with configurable theme and aspect ratio.
+ * @param {object} opts
+ * @param {'paper'|'dark'|'forest'|'minimal'} [opts.theme='paper']
+ * @param {'auto'|'square'|'portrait'} [opts.ratio='auto']
  */
 export async function generateQuoteCardBlob({
   text,
   title = '',
   pageRef = '',
   note = '',
-  theme = 'light',
+  theme = 'paper',
+  ratio = 'auto',
 }) {
   const cleanText = String(text || '').trim();
   if (!cleanText) {
     throw new Error('카드로 만들 텍스트가 비어 있습니다.');
   }
 
-  // Ensure web fonts have loaded if available
   if (document.fonts?.ready) {
     try {
       await document.fonts.ready;
     } catch {
-      // Proceed with fallback fonts
+      // Fallback fonts
     }
   }
 
   const width = 1080;
   const padX = 112;
   const maxTextW = width - padX * 2;
-  const isDark = theme === 'dark';
+  const palette = CARD_PALETTES[theme] || CARD_PALETTES.paper;
 
-  const palette = isDark
-    ? {
-        bgTop: '#1f1d1a',
-        bgBottom: '#161412',
-        border: 'rgba(224, 118, 80, 0.35)',
-        innerBorder: 'rgba(243, 239, 233, 0.12)',
-        accent: '#e07650',
-        ink: '#f3efe9',
-        muted: '#b3aba0',
-        noteBg: 'rgba(255, 255, 255, 0.05)',
-      }
-    : {
-        bgTop: '#fbf8f2',
-        bgBottom: '#f2eadc',
-        border: 'rgba(194, 89, 52, 0.34)',
-        innerBorder: 'rgba(31, 28, 25, 0.1)',
-        accent: '#c25934',
-        ink: '#211e1b',
-        muted: '#6c645a',
-        noteBg: 'rgba(194, 89, 52, 0.08)',
-      };
-
-  // Measure wrapped lines using an offscreen measurement context
   const measureCanvas = document.createElement('canvas');
   const mCtx = measureCanvas.getContext('2d');
 
-  // Trim overly long multi-page documents gracefully for a visual card
+  const maxChars = ratio === 'square' ? 320 : ratio === 'portrait' ? 480 : 640;
   const cardText =
-    cleanText.length > 620 ? `${cleanText.slice(0, 616).trimEnd()}…` : cleanText;
+    cleanText.length > maxChars ? `${cleanText.slice(0, maxChars - 4).trimEnd()}…` : cleanText;
 
-  const fontSize = cardText.length > 340 ? 32 : cardText.length > 180 ? 36 : 42;
+  const fontSize =
+    cardText.length > 360 ? 31 : cardText.length > 200 ? 35 : cardText.length > 100 ? 40 : 45;
   const lineHeight = Math.round(fontSize * 1.78);
-  const paraGap = Math.round(fontSize * 0.72);
+  const paraGap = Math.round(fontSize * 0.7);
 
   mCtx.font = `500 ${fontSize}px "Noto Serif KR", Georgia, "Malgun Gothic", serif`;
 
@@ -111,28 +134,32 @@ export async function generateQuoteCardBlob({
   let noteLines = [];
   let noteBoxH = 0;
   if (cleanNote) {
-    mCtx.font = '400 26px "Noto Sans KR", "Malgun Gothic", sans-serif';
-    noteLines = wrapParagraph(mCtx, cleanNote.slice(0, 180), maxTextW - 56);
-    noteBoxH = 44 + noteLines.length * 40 + 24;
+    mCtx.font = '400 25px "Noto Sans KR", "Malgun Gothic", sans-serif';
+    noteLines = wrapParagraph(mCtx, cleanNote.slice(0, 160), maxTextW - 56);
+    noteBoxH = 42 + noteLines.length * 38 + 22;
   }
 
-  const topChromeH = 200;
-  const footerH = 190 + (noteBoxH > 0 ? noteBoxH + 36 : 0);
-  const height = Math.max(1080, Math.min(2200, topChromeH + bodyHeight + footerH));
+  const topChromeH = 196;
+  const footerH = 186 + (noteBoxH > 0 ? noteBoxH + 36 : 0);
+  const naturalHeight = Math.max(1080, Math.min(2200, topChromeH + bodyHeight + footerH));
+
+  let height = naturalHeight;
+  if (ratio === 'square') height = Math.max(1080, naturalHeight > 1180 ? naturalHeight : 1080);
+  else if (ratio === 'portrait') height = Math.max(1350, naturalHeight);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
 
-  // Archival paper gradient background
+  // Background gradient
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
   bgGrad.addColorStop(0, palette.bgTop);
   bgGrad.addColorStop(1, palette.bgBottom);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Editorial double-frame border
+  // Double hairline border
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 2.5;
   ctx.strokeRect(42, 42, width - 84, height - 84);
@@ -141,17 +168,15 @@ export async function generateQuoteCardBlob({
   ctx.lineWidth = 1;
   ctx.strokeRect(56, 56, width - 112, height - 112);
 
-  // Decorative opening quotation mark
+  // Opening quotation mark
   ctx.fillStyle = palette.accent;
   ctx.font = '700 112px Georgia, "Noto Serif KR", serif';
-  ctx.fillText('“', padX - 10, 178);
+  ctx.fillText('“', padX - 10, 174);
 
-  // Center the text block vertically in the available canvas space
-  const contentTotalH = bodyHeight + (noteBoxH > 0 ? noteBoxH + 40 : 0);
-  const availH = height - 210 - 150;
-  let cursorY = 210 + Math.max(0, Math.round((availH - contentTotalH) / 2)) + fontSize;
+  const contentTotalH = bodyHeight + (noteBoxH > 0 ? noteBoxH + 36 : 0);
+  const availH = height - 204 - 148;
+  let cursorY = 204 + Math.max(0, Math.round((availH - contentTotalH) / 2)) + fontSize;
 
-  // Body paragraphs
   ctx.fillStyle = palette.ink;
   ctx.font = `500 ${fontSize}px "Noto Serif KR", Georgia, "Malgun Gothic", serif`;
   wrappedBlocks.forEach((lines, bIdx) => {
@@ -164,34 +189,32 @@ export async function generateQuoteCardBlob({
     }
   });
 
-  // Optional personal reading note box
   if (noteLines.length > 0) {
-    const boxY = cursorY + 18;
+    const boxY = cursorY + 14;
     ctx.fillStyle = palette.noteBg;
     ctx.fillRect(padX, boxY, maxTextW, noteBoxH);
     ctx.fillStyle = palette.accent;
     ctx.fillRect(padX, boxY, 6, noteBoxH);
 
     ctx.fillStyle = palette.muted;
-    ctx.font = '600 22px "Noto Sans KR", "Malgun Gothic", sans-serif';
-    ctx.fillText('독서 메모', padX + 28, boxY + 38);
+    ctx.font = '600 21px "Noto Sans KR", "Malgun Gothic", sans-serif';
+    ctx.fillText('독서 메모', padX + 26, boxY + 36);
 
     ctx.fillStyle = palette.ink;
-    ctx.font = '400 26px "Noto Sans KR", "Malgun Gothic", sans-serif';
-    let ny = boxY + 78;
+    ctx.font = '400 25px "Noto Sans KR", "Malgun Gothic", sans-serif';
+    let ny = boxY + 74;
     for (const nl of noteLines) {
-      ctx.fillText(nl, padX + 28, ny);
-      ny += 40;
+      ctx.fillText(nl, padX + 26, ny);
+      ny += 38;
     }
   }
 
-  // Footer citation rule & metadata
-  const footerY = height - 116;
+  const footerY = height - 112;
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(padX, footerY - 38);
-  ctx.lineTo(padX + 76, footerY - 38);
+  ctx.moveTo(padX, footerY - 36);
+  ctx.lineTo(padX + 76, footerY - 36);
   ctx.stroke();
 
   const cleanTitle = String(title || '').trim();

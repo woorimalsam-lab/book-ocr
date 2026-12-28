@@ -27,6 +27,7 @@ import { generateQrSvg } from './qrcode.js';
 import { generateQuoteCardBlob } from './quote-card.js';
 import {
   buildCombinedDocument,
+  buildWordDocHtml,
   cleanBookText,
   computeTextStats,
   downloadTextFile,
@@ -66,6 +67,11 @@ const state = {
   showOcrBoxes: false,
   comparePhotoMode: false,
   cancelRequested: false,
+  cardTheme: 'paper',
+  cardRatio: 'auto',
+  cardSourceText: '',
+  cardPreviewUrl: '',
+  cardPreviewBlob: null,
   combinedOverrideText: null,
   undoStack: [],
   isSpeaking: false,
@@ -189,8 +195,19 @@ const els = {
   downloadCardBtn: document.getElementById('downloadCardBtn'),
   copyTextBtn: document.getElementById('copyTextBtn'),
   downloadTxtBtn: document.getElementById('downloadTxtBtn'),
+  downloadDocBtn: document.getElementById('downloadDocBtn'),
   printPdfBtn: document.getElementById('printPdfBtn'),
   downloadMdBtn: document.getElementById('downloadMdBtn'),
+
+  quoteCardModal: document.getElementById('quoteCardModal'),
+  closeQuoteCardBtn: document.getElementById('closeQuoteCardBtn'),
+  cancelQuoteCardBtn: document.getElementById('cancelQuoteCardBtn'),
+  quoteCardPreviewImg: document.getElementById('quoteCardPreviewImg'),
+  quoteCardScopeHint: document.getElementById('quoteCardScopeHint'),
+  shareCardImageBtn: document.getElementById('shareCardImageBtn'),
+  saveQuoteCardPngBtn: document.getElementById('saveQuoteCardPngBtn'),
+  cardThemeButtons: Array.from(document.querySelectorAll('[data-card-theme]')),
+  cardRatioButtons: Array.from(document.querySelectorAll('[data-card-ratio]')),
 
   libraryModal: document.getElementById('libraryModal'),
   libraryModalCount: document.getElementById('libraryModalCount'),
@@ -581,7 +598,76 @@ function renderLibraryList(query = '') {
   els.libraryList.appendChild(frag);
 }
 
+function getSelectedOrAllText() {
+  const ta = els.resultTextarea;
+  if (ta && typeof ta.selectionStart === 'number' && ta.selectionEnd > ta.selectionStart) {
+    const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd).trim();
+    if (selected.length >= 2) {
+      return { text: selected, isSelection: true };
+    }
+  }
+  return { text: (ta?.value || '').trim(), isSelection: false };
+}
+
+async function renderQuoteCardPreview() {
+  if (!state.cardSourceText) return;
+  try {
+    const blob = await generateQuoteCardBlob({
+      text: state.cardSourceText,
+      title: els.bookTitleInput.value.trim(),
+      pageRef: els.bookPageInput.value.trim(),
+      note: els.readingNoteInput.value.trim(),
+      theme: state.cardTheme,
+      ratio: state.cardRatio,
+    });
+    if (state.cardPreviewUrl) URL.revokeObjectURL(state.cardPreviewUrl);
+    state.cardPreviewBlob = blob;
+    state.cardPreviewUrl = URL.createObjectURL(blob);
+    els.quoteCardPreviewImg.src = state.cardPreviewUrl;
+
+    const canShareFile =
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [new File([blob], 'card.png', { type: 'image/png' })] });
+    els.shareCardImageBtn.classList.toggle('hidden', !canShareFile);
+  } catch (err) {
+    showToast(err?.message || '인용 카드를 생성하지 못했습니다.', 'error');
+  }
+}
+
+async function openQuoteCardModal() {
+  const { text, isSelection } = getSelectedOrAllText();
+  if (!text) return;
+
+  state.cardSourceText = text;
+  const currentAppTheme = document.documentElement.getAttribute('data-theme') || 'light';
+  if (currentAppTheme === 'dark' && state.cardTheme === 'paper') {
+    state.cardTheme = 'dark';
+  }
+  for (const btn of els.cardThemeButtons) {
+    btn.classList.toggle('active', btn.dataset.cardTheme === state.cardTheme);
+  }
+  for (const btn of els.cardRatioButtons) {
+    btn.classList.toggle('active', btn.dataset.cardRatio === state.cardRatio);
+  }
+  els.quoteCardScopeHint.textContent = isSelection
+    ? '드래그로 선택한 문장만 인용 카드로 만들었습니다.'
+    : '팁: 본문에서 원하는 문장만 드래그한 뒤 ‘카드’를 누르면 그 문장만 카드로 만들어집니다.';
+
+  els.quoteCardModal.classList.remove('hidden');
+  await renderQuoteCardPreview();
+}
+
+function closeQuoteCardModal() {
+  els.quoteCardModal.classList.add('hidden');
+  if (state.cardPreviewUrl) {
+    URL.revokeObjectURL(state.cardPreviewUrl);
+    state.cardPreviewUrl = '';
+  }
+  state.cardPreviewBlob = null;
+}
+
 function openLibraryModal() {
+  stopSpeaking();
   els.librarySearchInput.value = '';
   renderLibraryList('');
   els.libraryModal.classList.remove('hidden');
@@ -905,6 +991,7 @@ function movePage(index, direction) {
 function deletePage(pageId) {
   const idx = state.pages.findIndex((p) => p.id === pageId);
   if (idx === -1) return;
+  stopSpeaking();
   const [removed] = state.pages.splice(idx, 1);
 
   const stillUsed = state.pages.some((p) => p.objectUrl === removed.objectUrl);
@@ -1387,6 +1474,7 @@ function updateStats(text) {
   els.downloadCardBtn.disabled = !hasText;
   els.copyTextBtn.disabled = !hasText;
   els.downloadTxtBtn.disabled = !hasText;
+  els.downloadDocBtn.disabled = !hasText;
   els.printPdfBtn.disabled = !hasText;
   els.downloadMdBtn.disabled = !hasText;
   els.ttsBtn.disabled = !hasText;
@@ -1916,17 +2004,14 @@ function bindEvents() {
   els.fontFamilyBtn.addEventListener('click', () => {
     state.serifMode = !state.serifMode;
     applyTypography();
-  els.ocrLangSelect.value = state.ocrLang;
   });
   els.fontDecBtn.addEventListener('click', () => {
     state.fontSize = Math.max(13, state.fontSize - 1);
     applyTypography();
-  els.ocrLangSelect.value = state.ocrLang;
   });
   els.fontIncBtn.addEventListener('click', () => {
     state.fontSize = Math.min(22, state.fontSize + 1);
     applyTypography();
-  els.ocrLangSelect.value = state.ocrLang;
   });
 
   // Result tabs & cleanup controls
@@ -2019,7 +2104,7 @@ function bindEvents() {
   });
 
   els.copyQuoteBtn.addEventListener('click', async () => {
-    const text = els.resultTextarea.value.trim();
+    const { text, isSelection } = getSelectedOrAllText();
     if (!text) return;
     const title = els.bookTitleInput.value.trim();
     const pageRef = els.bookPageInput.value.trim();
@@ -2028,35 +2113,63 @@ function bindEvents() {
     if (title && pageRef) cite = `\n— 『${title}』, ${pageRef}`;
     else if (title) cite = `\n— 『${title}』`;
     else if (pageRef) cite = `\n— ${pageRef}`;
-    const noteLine = note ? `\n\n[메모] ${note}` : '';
+    const noteLine = note && !isSelection ? `\n\n[메모] ${note}` : '';
     const formatted = `“${text}”${cite}${noteLine}`;
     await copyToClipboard(formatted);
-    showToast('출처 포함 인용구 형식으로 복사했습니다.', 'success');
+    showToast(
+      isSelection ? '선택한 문장을 출처 포함 인용구로 복사했습니다.' : '출처 포함 인용구 형식으로 복사했습니다.',
+      'success'
+    );
   });
 
-  els.downloadCardBtn.addEventListener('click', async () => {
-    const text = els.resultTextarea.value.trim();
-    if (!text) return;
+  els.downloadCardBtn.addEventListener('click', openQuoteCardModal);
+  els.closeQuoteCardBtn.addEventListener('click', closeQuoteCardModal);
+  els.cancelQuoteCardBtn.addEventListener('click', closeQuoteCardModal);
+  els.quoteCardModal.addEventListener('click', (e) => {
+    if (e.target === els.quoteCardModal) closeQuoteCardModal();
+  });
+
+  for (const btn of els.cardThemeButtons) {
+    btn.addEventListener('click', () => {
+      state.cardTheme = btn.dataset.cardTheme;
+      for (const b of els.cardThemeButtons) b.classList.toggle('active', b === btn);
+      renderQuoteCardPreview();
+    });
+  }
+
+  for (const btn of els.cardRatioButtons) {
+    btn.addEventListener('click', () => {
+      state.cardRatio = btn.dataset.cardRatio;
+      for (const b of els.cardRatioButtons) b.classList.toggle('active', b === btn);
+      renderQuoteCardPreview();
+    });
+  }
+
+  els.saveQuoteCardPngBtn.addEventListener('click', () => {
+    if (!state.cardPreviewBlob) return;
+    const url = URL.createObjectURL(state.cardPreviewBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = makeExportFilename('png');
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast('독서 인용 카드 이미지(.png)로 저장했습니다.', 'success');
+  });
+
+  els.shareCardImageBtn.addEventListener('click', async () => {
+    if (!state.cardPreviewBlob || !navigator.share) return;
     try {
-      const theme = document.documentElement.getAttribute('data-theme') || 'light';
-      const blob = await generateQuoteCardBlob({
-        text,
-        title: els.bookTitleInput.value.trim(),
-        pageRef: els.bookPageInput.value.trim(),
-        note: els.readingNoteInput.value.trim(),
-        theme,
+      const file = new File([state.cardPreviewBlob], makeExportFilename('png'), { type: 'image/png' });
+      await navigator.share({
+        title: els.bookTitleInput.value.trim() || '책갈피 OCR 인용 카드',
+        files: [file],
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = makeExportFilename('png');
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-      showToast('독서 인용 카드 이미지(.png)로 저장했습니다.', 'success');
     } catch (err) {
-      showToast(err?.message || '인용 카드를 생성하지 못했습니다.', 'error');
+      if (err?.name !== 'AbortError') {
+        showToast('이미지 공유를 완료하지 못했습니다.', 'error');
+      }
     }
   });
 
@@ -2083,6 +2196,19 @@ function bindEvents() {
       note && state.viewMode === 'single' ? `${content.trim()}\n\n[독서 메모]\n${note}\n` : content;
     downloadTextFile(full, makeExportFilename('txt'), 'text/plain;charset=utf-8');
     showToast('.txt 파일로 저장했습니다.', 'success');
+  });
+
+  els.downloadDocBtn.addEventListener('click', () => {
+    const bodyText = els.resultTextarea.value.trim();
+    if (!bodyText) return;
+    const html = buildWordDocHtml({
+      title: els.bookTitleInput.value.trim(),
+      pageRef: els.bookPageInput.value.trim(),
+      readingNote: els.readingNoteInput.value.trim(),
+      bodyText,
+    });
+    downloadTextFile(html, makeExportFilename('doc'), 'application/msword;charset=utf-8');
+    showToast('Word · 한글 호환 문서(.doc)로 저장했습니다.', 'success');
   });
 
   els.printPdfBtn.addEventListener('click', openPrintablePdfNote);
@@ -2112,10 +2238,11 @@ function bindEvents() {
     showToast('.md (Markdown) 파일로 저장했습니다.', 'success');
   });
 
-  // Keyboard shortcuts & responsive resize
+  // Keyboard shortcuts, TTS cleanup & responsive resize
+  window.addEventListener('beforeunload', stopSpeaking);
+
   window.addEventListener('resize', () => {
     applyTypography();
-  els.ocrLangSelect.value = state.ocrLang;
     editor.render();
   });
 
@@ -2138,6 +2265,7 @@ function bindEvents() {
       if (!els.cameraModal.classList.contains('hidden')) closeCameraModal();
       if (!els.connectModal.classList.contains('hidden')) closeConnectModal();
       if (!els.libraryModal.classList.contains('hidden')) closeLibraryModal();
+      if (!els.quoteCardModal.classList.contains('hidden')) closeQuoteCardModal();
     }
   });
 }

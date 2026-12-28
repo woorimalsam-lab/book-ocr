@@ -1528,13 +1528,49 @@ body {
   pointer-events: none;
 }
 
-/* Toast Notifications (Top-right below header so bottom export buttons are never obstructed) */
+/* Quote Card Preview Modal */
+.modal-card-studio {
+  max-width: 540px;
+}
+
+.card-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.card-preview-stage {
+  background: var(--stage-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: grid;
+  place-items: center;
+  max-height: 52dvh;
+  overflow: auto;
+}
+
+.card-preview-stage img {
+  max-width: 100%;
+  max-height: 46dvh;
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  display: block;
+}
+
+/* Toast Notifications (Bottom-center on desktop so top-right & bottom-right buttons are never covered) */
 .toast-container {
   position: fixed;
-  top: 68px;
-  right: 18px;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   z-index: 200;
   pointer-events: none;
@@ -1759,9 +1795,11 @@ body {
 
   .toast-container {
     top: auto;
-    bottom: 76px;
-    right: 12px;
     left: 12px;
+    right: 12px;
+    bottom: 76px;
+    transform: none;
+    align-items: stretch;
   }
 
   .toast {

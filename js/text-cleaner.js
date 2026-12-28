@@ -169,6 +169,10 @@ function normalizeLineSpacing(text) {
   out = out.replace(/(\.)([가-힣\u4E00-\u9FFFa-zA-Z“‘"'])/g, '$1 $2');
   // Restore ellipses without spaces
   out = out.replace(/\.\s+\.\s+\./g, '...');
+  // Fix unambiguous split Korean compound particles (never written with a space in Korean)
+  out = out.replace(/(?<=[가-힣]) 에\s+도(?=\s|[.,!?]|$)/g, '에도');
+  out = out.replace(/(?<=[가-힣]) 에\s+서(?=\s|[.,!?]|$)/g, '에서');
+  out = out.replace(/(?<=[가-힣]) 으\s+로(?=\s|[.,!?]|$)/g, '으로');
   // Pair balanced straight double quotes into Korean typographic quotes (“...”)
   out = out.replace(/"([^"\n]{2,})"/g, '“$1”');
 
@@ -240,8 +244,57 @@ export function computeTextStats(text) {
 }
 
 /**
- * Trigger browser file download for .txt, .md, or .json exports.
- * Prepends UTF-8 BOM only for text/markdown (Windows Notepad compatibility), never for JSON.
+ * Build a Word / Hancom HWP-compatible HTML .doc document with clean A4 typography.
+ */
+export function buildWordDocHtml({ title = '', pageRef = '', readingNote = '', bodyText = '' }) {
+  const esc = (s) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const docTitle = title.trim() || '책갈피 OCR 독서 발췌';
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const meta = `${dateStr}${pageRef.trim() ? ` · ${pageRef.trim()}` : ''} · 책갈피 OCR`;
+
+  const paragraphs = String(bodyText || '')
+    .trim()
+    .split(/\n\s*\n/)
+    .filter((p) => p.trim())
+    .map((p) => `<p class="body">${esc(p).replace(/\n/g, '<br/>')}</p>`)
+    .join('\n');
+
+  const noteHtml = readingNote.trim()
+    ? `<div class="note"><div class="note-title">독서 메모</div><p>${esc(readingNote.trim()).replace(/\n/g, '<br/>')}</p></div>`
+    : '';
+
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8" />
+<title>${esc(docTitle)}</title>
+<style>
+  @page { size: A4; margin: 25mm 22mm; }
+  body { font-family: 'Batang', 'Noto Serif KR', 'Malgun Gothic', serif; color: #1f1c19; font-size: 11pt; line-height: 1.85; }
+  h1 { font-size: 18pt; margin: 0 0 6pt 0; border-bottom: 1.5pt solid #c25934; padding-bottom: 6pt; }
+  .meta { font-family: 'Malgun Gothic', sans-serif; font-size: 9pt; color: #696258; margin-bottom: 18pt; }
+  p.body { margin: 0 0 11pt 0; text-align: justify; }
+  .note { margin-top: 20pt; padding: 10pt 14pt; background: #faf7f1; border-left: 3pt solid #c25934; }
+  .note-title { font-family: 'Malgun Gothic', sans-serif; font-size: 9.5pt; font-weight: bold; color: #8f391b; margin-bottom: 4pt; }
+</style>
+</head>
+<body>
+  <h1>${esc(docTitle)}</h1>
+  <div class="meta">${esc(meta)}</div>
+  ${paragraphs}
+  ${noteHtml}
+</body>
+</html>`;
+}
+
+/**
+ * Trigger browser file download for .txt, .md, .doc, or .json exports.
+ * Prepends UTF-8 BOM only for text/markdown/doc (Windows compatibility), never for JSON.
  */
 export function downloadTextFile(content, filename, mimeType = 'text/plain;charset=utf-8') {
   const isJson = mimeType.includes('json') || /\.json$/i.test(filename || '');

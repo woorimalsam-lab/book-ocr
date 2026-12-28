@@ -307,6 +307,7 @@ export class BookImageEditor {
     this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
     window.addEventListener('pointermove', (e) => this._onPointerMove(e));
     window.addEventListener('pointerup', () => this._onPointerUp());
+    window.addEventListener('pointercancel', () => this._onPointerUp());
 
     this.resizeObserver = new ResizeObserver(() => {
       this.render();
